@@ -208,3 +208,34 @@ def parallel_map(fn: Callable, jobs: Sequence, processes: int | None = None) -> 
     ctx = mp.get_context("spawn")
     with ctx.Pool(processes, initializer=_worker_init, initargs=(_QUICK,)) as pool:
         return pool.map(fn, jobs, chunksize=1)
+
+
+class AsyncMap:
+    """`parallel_map` that runs in the background while the caller does other
+    work (e.g. GPU training in the main process). Use as a context manager;
+    `get()` returns the results in job order. Leaving the block terminates the
+    pool and all its workers, even on error (no orphan processes)."""
+
+    def __init__(self, fn: Callable, jobs: Sequence, processes: int | None = None):
+        import multiprocessing as mp
+        import os
+
+        n = processes or PROCESSES or max(1, min(len(jobs), (os.cpu_count() or 2) - 2))
+        self._pool = mp.get_context("spawn").Pool(n, initializer=_worker_init,
+                                                  initargs=(_QUICK,))
+        self._res = self._pool.map_async(fn, jobs, chunksize=1)
+
+    def get(self) -> list:
+        return self._res.get()
+
+    def __enter__(self) -> AsyncMap:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._pool.terminate()
+        self._pool.join()
+
+
+def best_device() -> str:
+    """'mps' (Apple GPU) when available, else 'cpu'."""
+    return "mps" if torch.backends.mps.is_available() else "cpu"

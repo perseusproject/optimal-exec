@@ -20,6 +20,7 @@ With stochastic liquidity the pilot uses η̄.
 
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import dataclass, field
 
@@ -54,7 +55,9 @@ class PolicyNet(nn.Module):
         if self.q_scale == 0.0:
             raise ValueError("set PolicyConfig.q_scale when q0 = 0 and there is no q_bound")
         liq = model.liquidity
-        self.y_scale = liq.nu / math.sqrt(2 * liq.beta) if liq is not None else 1.0
+        # stationary std of Y; 1 when Y is constant (ν = 0) to avoid 0/0
+        self.y_scale = (liq.nu / math.sqrt(2 * liq.beta) if liq is not None and liq.nu > 0
+                        else 1.0)
         self.v_scale = self.q_scale / model.T
         self.pilot = cfg.pilot
         in_dim = 1 + model.d + (1 if liq is not None else 0)
@@ -79,7 +82,9 @@ class PolicyResult:
     seconds: float = 0.0
 
     def policy(self) -> Policy:
-        net = self.net
+        """The trained feedback, on cpu in float64 (evaluation precision)."""
+        net = copy.deepcopy(self.net).to("cpu").to(torch.float64)  # mps has no float64
+        net.model = ExecModel(self.net.model.params)
 
         def pol(t: Tensor, q: Tensor, y: Tensor | None) -> Tensor:
             return net(t, q, y).detach()
@@ -92,13 +97,20 @@ def train_policy(
     cfg: PolicyConfig | None = None,
     generator: torch.Generator | None = None,
     log_every: int = 0,
+    device: str = "cpu",
+    dtype: torch.dtype = torch.float64,
 ) -> PolicyResult:
-    """Maximise the simulated objective J(v_θ) with Adam (exp. lr decay)."""
+    """Maximise the simulated objective J(v_θ) with Adam (exp. lr decay).
+
+    `device="mps", dtype=torch.float32` trains on the Apple GPU (no float64
+    there); `generator` must then live on that device. `PolicyResult.policy()`
+    always returns a cpu/float64 copy for evaluation.
+    """
     cfg = cfg or PolicyConfig()
     if math.isinf(params.A):
         raise ValueError("policy training needs a finite terminal penalty A")
-    model = ExecModel(params)
-    net = PolicyNet(model, cfg)
+    model = ExecModel(params, device=device, dtype=dtype)
+    net = PolicyNet(model, cfg).to(device, dtype)
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
     gamma = (cfg.lr_final / cfg.lr) ** (1.0 / max(cfg.n_iter, 1))
     sched = torch.optim.lr_scheduler.ExponentialLR(opt, gamma)

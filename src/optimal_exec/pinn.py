@@ -15,6 +15,11 @@ Choices (lecture 7, "three tricks"):
      problem (γ = 0, Γ = 0), g = −Σᵢ A ηᵢ qᵢ² / (ηᵢ + A(T − t)), and −Σᵢ ηᵢqᵢ²/(T − t)
      when A = ∞. g carries the whole singularity; Φ_θ only learns the smooth
      correction due to risk aversion (and to Γ). A = ∞ is then allowed.
+     For A = ∞ the pilot extends to any φ and to stochastic liquidity (T3):
+     g = −Σᵢ ηᵢ(y)|qᵢ|^{1+φ}/(T − t)^φ, the cost of liquidating at constant
+     speed with η frozen at its current value, which solves the pure-impact
+     HJB without the y-dynamics. The correction then behaves like √(T − t)
+     near T; `sqrt_tau=True` adds √(1 − t/T) to the network inputs.
 2. Collocation law ν: t ~ U[0, T]; q from a mixture of a uniform box and a
    noisy TWAP pilot q₀(1 − t/T); y ~ N(0, stationary OU variance) clipped.
 3. The sup over v is replaced by its closed form (`model.hamiltonian`).
@@ -53,6 +58,7 @@ class PINNConfig:
     ansatz: str = "pilot"  # "pilot" or "plain", see module docstring
     q_scale: float | None = None  # default: max(|q0|_inf, q_bound)
     y_clip: float = 4.0  # in stationary standard deviations
+    sqrt_tau: bool = False  # add √(1 − t/T) as an input feature
 
 
 class ValueNet(nn.Module):
@@ -64,8 +70,10 @@ class ValueNet(nn.Module):
         p = model.params
         if cfg.ansatz not in ("pilot", "plain"):
             raise ValueError(f"unknown ansatz {cfg.ansatz!r}")
-        if cfg.ansatz == "pilot" and (p.phi != 1.0 or p.liquidity is not None):
-            raise NotImplementedError("pilot ansatz is implemented for phi = 1, constant eta")
+        if cfg.ansatz == "pilot" and not math.isinf(p.A) and (
+                p.phi != 1.0 or p.liquidity is not None):
+            raise NotImplementedError(
+                "with a finite A the pilot ansatz needs phi = 1 and constant eta; use A = inf")
         if cfg.ansatz == "plain" and math.isinf(p.A):
             raise ValueError("plain ansatz needs a finite A")
         self.ansatz = cfg.ansatz
@@ -73,31 +81,38 @@ class ValueNet(nn.Module):
         if self.q_scale == 0.0:
             raise ValueError("set PINNConfig.q_scale when q0 = 0 and there is no q_bound")
         liq = model.liquidity
-        self.y_scale = liq.nu / math.sqrt(2 * liq.beta) if liq is not None else 1.0
+        # stationary std of Y; 1 when Y is constant (ν = 0) to avoid 0/0
+        self.y_scale = (liq.nu / math.sqrt(2 * liq.beta) if liq is not None and liq.nu > 0
+                        else 1.0)
         self.v_scale = self.q_scale**2  # value scale: V ~ cost of liquidating q_s
-        in_dim = 1 + model.d + (1 if liq is not None else 0)
+        self.sqrt_tau = cfg.sqrt_tau
+        in_dim = 1 + model.d + (1 if liq is not None else 0) + (1 if cfg.sqrt_tau else 0)
         self.phi = MLP(in_dim, 1, cfg.width, cfg.depth)
 
     def features(self, t: Tensor, q: Tensor, y: Tensor | None) -> Tensor:
         cols = [t / self.model.T, q / self.q_scale]
+        if self.sqrt_tau:
+            cols.append(torch.sqrt((1.0 - t / self.model.T).clamp_min(0.0)))
         if y is not None:
             cols.append(y / self.y_scale)
         return torch.cat(cols, dim=-1)
 
-    def g(self, t: Tensor, q: Tensor) -> Tensor:
+    def g(self, t: Tensor, q: Tensor, y: Tensor | None = None) -> Tensor:
         """Part of V that satisfies the terminal condition exactly, shape (n,)."""
         m = self.model
         if self.ansatz == "plain":
             return m.terminal_reward(q)
         tau = m.T - t  # (n, 1)
         if math.isinf(m.A):
-            return -(m.eta * q**2 / tau).sum(-1)
+            if m.phi == 1.0 and m.liquidity is None:
+                return -(m.eta * q**2 / tau).sum(-1)
+            return -(m.eta_at(y) * q.abs() ** (1.0 + m.phi) / tau**m.phi).sum(-1)
         return -(m.A * m.eta * q**2 / (m.eta + m.A * tau)).sum(-1)
 
     def forward(self, t: Tensor, q: Tensor, y: Tensor | None = None) -> Tensor:
         m = self.model
         out = self.phi(self.features(t, q, y)).squeeze(-1)
-        return self.g(t, q) + (1.0 - t.squeeze(-1) / m.T) * self.v_scale * out
+        return self.g(t, q, y) + (1.0 - t.squeeze(-1) / m.T) * self.v_scale * out
 
 
 def hjb_residual(

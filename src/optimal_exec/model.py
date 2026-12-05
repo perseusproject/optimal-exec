@@ -52,9 +52,14 @@ def hamiltonian(p: Tensor, eta: Tensor, phi: float) -> Tensor:
 class ExecModel:
     """Torch view of `ExecParams` (float64, cpu by default)."""
 
-    def __init__(self, params: ExecParams, device: str | torch.device = "cpu"):
+    def __init__(
+        self,
+        params: ExecParams,
+        device: str | torch.device = "cpu",
+        dtype: torch.dtype = torch.float64,
+    ):
         self.params = params
-        kw = dict(dtype=torch.float64, device=device)
+        kw = dict(dtype=dtype, device=device)
         self.d = params.d
         self.T = params.T
         self.phi = params.phi
