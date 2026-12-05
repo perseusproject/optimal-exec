@@ -1,0 +1,30 @@
+[project]
+name = "optimal-exec"
+version = "0.1.0"
+description = "Optimal execution with neural HJB solvers (PINN) and policy networks — LRR Projet 5"
+readme = "README.md"
+authors = [
+    { name = "Thibaud", email = "perseusprojectt@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "matplotlib>=3.9",
+    "numpy>=2.1",
+    "scipy>=1.14",
+    "torch>=2.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+]
+
+[project.scripts]
+optimal-exec = "optimal_exec.make_all:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
