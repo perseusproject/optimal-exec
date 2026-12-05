@@ -1,0 +1,202 @@
+"""Solver (i): PINN on the HJB equation of the value function.
+
+HJB (see `model.py`), with state x = (q, y) and explicit Hamiltonian:
+
+    ∂ₜV + Σᵢ H(∂_{qᵢ}V + (Γᵀq)ᵢ ; ηᵢ(y)) − (γ/2) qᵀΣq [− βy ∂_yV + ½ν² ∂²_yV] = 0,
+    V(T, q, y) = −A |q|².
+
+Choices (lecture 7, "three tricks"):
+1. Hard terminal condition, V_θ = g(t, q) + (1 − t/T) · c · Φ_θ(t/T, q/q_s, y/y_s),
+   so only the PDE residual is penalised (w is not needed). Two choices of g:
+   * ansatz="plain": g = −A|q|². Fails for large A: the exact V has a boundary
+     layer of width η/A at t = T where h(t) falls from A to ≈ ηk, which Φ_θ
+     must reproduce; the limit A → ∞ is singular.
+   * ansatz="pilot" (default, φ = 1): g is the exact value of the pure-impact
+     problem (γ = 0, Γ = 0), g = −Σᵢ A ηᵢ qᵢ² / (ηᵢ + A(T − t)), and −Σᵢ ηᵢqᵢ²/(T − t)
+     when A = ∞. g carries the whole singularity; Φ_θ only learns the smooth
+     correction due to risk aversion (and to Γ). A = ∞ is then allowed.
+2. Collocation law ν: t ~ U[0, T]; q from a mixture of a uniform box and a
+   noisy TWAP pilot q₀(1 − t/T); y ~ N(0, stationary OU variance) clipped.
+3. The sup over v is replaced by its closed form (`model.hamiltonian`).
+
+Residual normalisation: near t = T the terms of the residual scale like A²q²/η.
+With `normalise=True` the residual is divided by 1 + |∂ₜV| + |H|, which keeps
+the loss O(1) when A is large (relative residual).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import torch
+from torch import Tensor, nn
+
+from .config import ExecParams
+from .model import ExecModel, Policy
+from .nets import MLP
+from .utils import Timer
+
+
+@dataclass
+class PINNConfig:
+    width: int = 64
+    depth: int = 3
+    n_iter: int = 4000
+    batch: int = 1024
+    lr: float = 2e-3
+    lr_final: float = 1e-5
+    q_range: tuple[float, float] = (-0.25, 1.25)  # uniform box, in units of q_scale
+    frac_pilot: float = 0.5  # share of points around the TWAP pilot
+    pilot_noise: float = 0.1  # in units of q_scale
+    normalise: bool = True
+    ansatz: str = "pilot"  # "pilot" or "plain", see module docstring
+    q_scale: float | None = None  # default: max(|q0|_inf, q_bound)
+    y_clip: float = 4.0  # in stationary standard deviations
+
+
+class ValueNet(nn.Module):
+    """V_θ(t, q, y) = g(t, q) + (1 − t/T) c Φ_θ(t/T, q/q_s, y/y_s)."""
+
+    def __init__(self, model: ExecModel, cfg: PINNConfig):
+        super().__init__()
+        self.model = model
+        p = model.params
+        if cfg.ansatz not in ("pilot", "plain"):
+            raise ValueError(f"unknown ansatz {cfg.ansatz!r}")
+        if cfg.ansatz == "pilot" and (p.phi != 1.0 or p.liquidity is not None):
+            raise NotImplementedError("pilot ansatz is implemented for phi = 1, constant eta")
+        if cfg.ansatz == "plain" and math.isinf(p.A):
+            raise ValueError("plain ansatz needs a finite A")
+        self.ansatz = cfg.ansatz
+        self.q_scale = cfg.q_scale or max(float(abs(p.q0_vec).max()), p.q_bound or 0.0)
+        if self.q_scale == 0.0:
+            raise ValueError("set PINNConfig.q_scale when q0 = 0 and there is no q_bound")
+        liq = model.liquidity
+        self.y_scale = liq.nu / math.sqrt(2 * liq.beta) if liq is not None else 1.0
+        self.v_scale = self.q_scale**2  # value scale: V ~ cost of liquidating q_s
+        in_dim = 1 + model.d + (1 if liq is not None else 0)
+        self.phi = MLP(in_dim, 1, cfg.width, cfg.depth)
+
+    def features(self, t: Tensor, q: Tensor, y: Tensor | None) -> Tensor:
+        cols = [t / self.model.T, q / self.q_scale]
+        if y is not None:
+            cols.append(y / self.y_scale)
+        return torch.cat(cols, dim=-1)
+
+    def g(self, t: Tensor, q: Tensor) -> Tensor:
+        """Part of V that satisfies the terminal condition exactly, shape (n,)."""
+        m = self.model
+        if self.ansatz == "plain":
+            return m.terminal_reward(q)
+        tau = m.T - t  # (n, 1)
+        if math.isinf(m.A):
+            return -(m.eta * q**2 / tau).sum(-1)
+        return -(m.A * m.eta * q**2 / (m.eta + m.A * tau)).sum(-1)
+
+    def forward(self, t: Tensor, q: Tensor, y: Tensor | None = None) -> Tensor:
+        m = self.model
+        out = self.phi(self.features(t, q, y)).squeeze(-1)
+        return self.g(t, q) + (1.0 - t.squeeze(-1) / m.T) * self.v_scale * out
+
+
+def hjb_residual(
+    net: ValueNet, t: Tensor, q: Tensor, y: Tensor | None, normalise: bool = True
+) -> Tensor:
+    """HJB residual at collocation points, shape (n,). Builds the graph."""
+    m = net.model
+    t = t.requires_grad_(True)
+    q = q.requires_grad_(True)
+    inputs = [t, q] + ([y.requires_grad_(True)] if y is not None else [])
+    V = net(t, q, y)
+    grads = torch.autograd.grad(V.sum(), inputs, create_graph=True)
+    V_t, V_q = grads[0].squeeze(-1), grads[1]
+    ham = m.hjb_hamiltonian(q, V_q, y)
+    res = V_t + ham
+    scale = V_t.abs() + ham.abs()
+    if y is not None:
+        liq = m.liquidity
+        V_y = grads[2]
+        V_yy = torch.autograd.grad(V_y.sum(), y, create_graph=True)[0]
+        gen = (-liq.beta * y * V_y + 0.5 * liq.nu**2 * V_yy).squeeze(-1)
+        res = res + gen
+        scale = scale + gen.abs()
+    if normalise:
+        res = res / (1.0 + scale.detach())
+    return res
+
+
+def sample_collocation(
+    net: ValueNet, cfg: PINNConfig, n: int, generator: torch.Generator | None = None
+) -> tuple[Tensor, Tensor, Tensor | None]:
+    m = net.model
+    kw = dict(dtype=m.q0.dtype, device=m.q0.device, generator=generator)
+    t = torch.rand(n, 1, **kw) * m.T
+    lo, hi = cfg.q_range
+    q_box = (lo + (hi - lo) * torch.rand(n, m.d, **kw)) * net.q_scale
+    pilot = m.q0 * (1.0 - t / m.T)
+    q_pil = pilot + cfg.pilot_noise * net.q_scale * torch.randn(n, m.d, **kw)
+    use_pilot = torch.rand(n, 1, **kw) < cfg.frac_pilot
+    q = torch.where(use_pilot, q_pil, q_box)
+    y = None
+    if m.liquidity is not None:
+        y = (net.y_scale * torch.randn(n, 1, **kw)).clamp(
+            -cfg.y_clip * net.y_scale, cfg.y_clip * net.y_scale)
+    return t, q, y
+
+
+@dataclass
+class PINNResult:
+    net: ValueNet
+    losses: list[float] = field(default_factory=list)
+    seconds: float = 0.0
+
+    def value(self, t: float, q, y: float | None = None) -> float:
+        m = self.net.model
+        tt = torch.tensor([[t]], dtype=m.q0.dtype)
+        qq = torch.as_tensor(q, dtype=m.q0.dtype).reshape(1, m.d)
+        yy = None if y is None else torch.tensor([[y]], dtype=m.q0.dtype)
+        with torch.no_grad():
+            return float(self.net(tt, qq, yy))
+
+    def policy(self) -> Policy:
+        """Feedback v*(t, q, y) = argmax_v [(∂_qV + Γᵀq)·v − Σ ηᵢ|vᵢ|^{1+φ}]."""
+        net, m = self.net, self.net.model
+
+        def pol(t: Tensor, q: Tensor, y: Tensor | None) -> Tensor:
+            with torch.enable_grad():
+                qq = q.detach().requires_grad_(True)
+                V = net(t.detach(), qq, None if y is None else y.detach())
+                V_q = torch.autograd.grad(V.sum(), qq)[0]
+            return m.feedback(q.detach(), V_q, y).detach()
+
+        return pol
+
+
+def train_pinn(
+    params: ExecParams,
+    cfg: PINNConfig | None = None,
+    generator: torch.Generator | None = None,
+    log_every: int = 0,
+) -> PINNResult:
+    """Train V_θ by minimising the mean squared HJB residual (Adam, exp. decay)."""
+    cfg = cfg or PINNConfig()
+    model = ExecModel(params)
+    net = ValueNet(model, cfg)
+    opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
+    gamma = (cfg.lr_final / cfg.lr) ** (1.0 / max(cfg.n_iter, 1))
+    sched = torch.optim.lr_scheduler.ExponentialLR(opt, gamma)
+    res = PINNResult(net)
+    with Timer() as tm:
+        for it in range(cfg.n_iter):
+            t, q, y = sample_collocation(net, cfg, cfg.batch, generator)
+            loss = hjb_residual(net, t, q, y, cfg.normalise).pow(2).mean()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            sched.step()
+            res.losses.append(loss.item())
+            if log_every and it % log_every == 0:
+                print(f"  pinn it {it:5d}  loss {loss.item():.3e}")
+    res.seconds = tm.elapsed
+    return res

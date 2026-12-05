@@ -48,8 +48,8 @@ Arborescence dans `src/optimal_exec/` :
 - [x] `closed_form.py` : toutes les solutions de référence (T1 à A fini et infini, T2, cercle de T4).
 - [x] `model.py` : récompenses, Hamiltonien explicite, feedback et simulateur (Euler, OU exact), communs aux deux solveurs.
 - [x] `nets.py` : MLP tanh.
-- [ ] `pinn.py` : solveur PINN sur la HJB, générique en dimension d et en φ (étape 2).
-- [ ] `policy.py` : entraînement du réseau de politique (étape 2).
+- [x] `pinn.py` : solveur PINN sur la HJB, générique en dimension d et en φ (étape 2).
+- [x] `policy.py` : entraînement du réseau de politique (étape 2).
 - [x] `experiments/references.py` ; `experiments/t1.py … t4.py` à ajouter au fil des étapes.
 - [x] `make_all.py` : régénère toutes les figures et tous les tableaux.
 - [x] `tests/` : 37 tests (formules fermées, Riccati, Hamiltonien, résidu HJB, simulateur).
@@ -87,28 +87,28 @@ C'est ce qui permet de montrer la convergence quand A → ∞.
 - Le contrôle optimal est v = −h q / η.
 - Quand A → ∞, c → 0 et on retrouve q*_t = q₀ sinh(k(T−t)) / sinh(kT).
 
-- [ ] Implémenter la référence à A fini et à A = ∞.
-- [ ] Tracer ‖q^A − q^∞‖ en fonction de A ∈ {1, 10, 10², 10³, 10⁴} : l'écart décroît en O(1/A).
+- [x] Implémenter la référence à A fini et à A = ∞, plus l'optimum exact du problème discrétisé (`lq_discrete`).
+- [x] Tracer ‖q^A − q^∞‖ en fonction de A ∈ {1, 10, 10², 10³, 10⁴} : l'écart décroît en O(1/A).
 
 ### 2.3 Solveur PINN
 
-- [ ] Paramétrage V_θ = −A q² + (T−t) Φ_θ(t, q), qui impose la condition terminale exactement.
-- [ ] Points de collocation tirés autour de la trajectoire en sinh (astuce 2 de L7).
-- [ ] Activation tanh, entrées normalisées.
-- [ ] Grand A ⇒ problème raide : normaliser (par exemple diviser V par A). À noter comme difficulté rencontrée.
-- [ ] Extraire la politique v = ∂_qV_θ / (2η) et la simuler.
+- [x] Condition terminale imposée exactement. L'ansatz naïf V_θ = −A q² + (T−t) Φ_θ échoue (couche limite, voir FAILURES.md) ; on utilise V_θ = g + (T−t)Φ_θ avec g = valeur exacte du problème d'impact pur, ce qui permet A = ∞.
+- [x] Points de collocation : mélange d'une boîte uniforme et d'un pilote TWAP bruité (astuce 2 de L7).
+- [x] Activation tanh, entrées normalisées.
+- [x] Grand A ⇒ problème raide : résidu normalisé par 1 + |∂ₜV| + |H|. Noté comme difficulté rencontrée.
+- [x] Extraire la politique v = ∂_qV_θ / (2η) et l'intégrer par RK4 (l'erreur d'Euler masquait celle du PINN).
 
 ### 2.4 Réseau de politique
 
-- [ ] v_θ(t/T, q), schéma d'Euler avec N pas.
-- [ ] Maximiser J par Monte-Carlo (même si le cas d = 1 est déterministe).
-- [ ] Étudier la convergence en N.
+- [x] v_θ(t/T, q) = pilote −Aq/(η + A(T−t)) + correction, schéma d'Euler avec N pas.
+- [x] Maximiser J par simulation (une trajectoire suffit : le cas d = 1 est déterministe).
+- [x] Étudier la convergence en N : erreur de discrétisation (exacte, via `lq_discrete`) et écart d'optimisation séparés.
 
 ### 2.5 Livrables T1
 
-- [ ] Pour kT ∈ {0.5, 2, 5}, soit γ ∈ {0.05, 0.8, 5} : q*(t) exact, PINN et politique sur une même figure.
-- [ ] Tableau : erreur L∞ sur q, erreur relative sur V(0, q₀) et sur J, avec ± sur 5 graines, plus le temps de calcul.
-- [ ] Figure de convergence en A.
+- [x] Pour kT ∈ {0.5, 2, 5}, soit γ ∈ {0.05, 0.8, 5} : q*(t) exact, PINN et politique sur une même figure (`t1_inventory`).
+- [x] Tableau : erreur L∞ sur q, erreur relative sur V(0, q₀) et sur J, avec ± sur 5 graines, plus le temps de calcul (`t1_main`).
+- [x] Figure de convergence en A (`t1_convergence_A`), plus convergence en N (`t1_convergence_N`), courbes d'entraînement (`t1_training`) et ablation (`t1_ablation`).
 
 ---
 
@@ -122,19 +122,19 @@ Paramètres : q₀ = (1, 0), γ = 0.8, η₁ = 0.1, η₂ = 0.01, ρ ∈ {0, 0.5
 - Quand A → ∞, la trajectoire vérifie q̈ = ½ γ η⁻¹ Σ q, une EDO linéaire.
 - On diagonalise η^{-1/2} Σ η^{-1/2}. Chaque mode j suit sinh(k_j(T−t)) / sinh(k_j T).
 
-- [ ] Implémenter la formule fermée (A = ∞) et la Riccati intégrée par `scipy` (A fini).
-- [ ] Faire tourner le PINN et la politique de T1 en d = 2.
-- [ ] Comparer les trois sur q₁(t) et q₂(t).
+- [x] Implémenter la formule fermée (A = ∞) et la Riccati intégrée par `scipy` (A fini).
+- [x] Faire tourner le PINN et la politique de T1 en d = 2 (PINN : 2·10⁴ itérations, l'amplification par 1/η₂ l'impose, voir FAILURES.md).
+- [x] Comparer les trois sur q₁(t) et q₂(t) (`t2_inventory`, `t2_main`).
 
 ### 3.2 (b) Gain dû à l'actif 2
 
-- [ ] Gain = J_{d=2} − J_{actif 1 seul}, en valeur absolue et en %, pour chaque ρ.
-- [ ] Contrôle de cohérence : le gain doit valoir 0 pour ρ = 0.
+- [x] Gain = J_{d=2} − J_{actif 1 seul}, en valeur absolue et en %, pour chaque ρ (`t2_gain` ; référence de même discrétisation que le solveur).
+- [x] Contrôle de cohérence : le gain doit valoir 0 pour ρ = 0.
 
 ### 3.3 Matière pour D2
 
-- [ ] Tracer q₂(t) : le trader ouvre une position sur l'actif 2, liquide (η₂ = 0.01), pour couvrir le risque de l'actif 1 pendant qu'il le liquide lentement.
-- [ ] Carte du gain en fonction de (ρ, η₂) : ça n'en vaut pas la peine quand ρ ≈ 0, quand η₂ est élevé ou quand γ est faible.
+- [x] Tracer q₂(t) et le ratio de couverture q₂/q₁ contre −ρ (`t2_hedge_ratio`).
+- [x] Cartes du gain en fonction de (ρ, η₂) et de (ρ, γ) (`t2_gain_map`, `t2_gain_grid`).
 
 ---
 

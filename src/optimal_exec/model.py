@@ -53,8 +53,6 @@ class ExecModel:
     """Torch view of `ExecParams` (float64, cpu by default)."""
 
     def __init__(self, params: ExecParams, device: str | torch.device = "cpu"):
-        if math.isinf(params.A):
-            raise ValueError("numerical solvers need a finite A")
         self.params = params
         kw = dict(dtype=torch.float64, device=device)
         self.d = params.d
@@ -88,7 +86,13 @@ class ExecModel:
         return gain - temp - risk
 
     def terminal_reward(self, q: Tensor) -> Tensor:
-        """−A |q_T|², shape (n,)."""
+        """−A |q_T|², shape (n,).
+
+        With A = ∞ (PINN with the pilot ansatz) the constraint q_T = 0 is not
+        priced here: this returns 0 and |q_T| must be reported separately.
+        """
+        if math.isinf(self.A):
+            return torch.zeros(q.shape[:-1], dtype=q.dtype, device=q.device)
         return -self.A * (q**2).sum(-1)
 
     # -- HJB pieces --------------------------------------------------------- #
@@ -171,3 +175,46 @@ def simulate(
     else:
         q_all, v_all, y_all = q[None], torch.empty(0), None
     return Trajectories(t_grid, q_all, v_all, y_all, running, model.terminal_reward(q))
+
+
+def integrate_deterministic(policy: Policy, model: ExecModel, n_steps: int) -> Trajectories:
+    """RK4 on (q, ∫ running reward) for a feedback policy, deterministic η only.
+
+    Used to *evaluate* a continuous-time feedback (e.g. the PINN's) without
+    the O(h) error of the Euler scheme, so that the reported error is the
+    solver's, not the evaluator's. Returns a single path (n = 1).
+    """
+    if model.liquidity is not None:
+        raise ValueError("integrate_deterministic needs deterministic liquidity")
+    T, d = model.T, model.d
+    h = T / n_steps
+    dt, dev = model.q0.dtype, model.q0.device
+
+    def f(t: float, q: Tensor) -> tuple[Tensor, Tensor]:
+        tt = torch.full((1, 1), t, dtype=dt, device=dev)
+        v = policy(tt, q, None)
+        return v, model.running_reward(q, v)
+
+    q = model.q0.reshape(1, d).clone()
+    running = torch.zeros(1, dtype=dt, device=dev)
+    qs, vs = [q], []
+    for i in range(n_steps):
+        t = i * h
+        v1, r1 = f(t, q)
+        v2, r2 = f(t + h / 2, q + h / 2 * v1)
+        if i == n_steps - 1:
+            # Last step: explicit midpoint rule, so that the feedback is never
+            # evaluated at t = T, where it is singular when A = ∞ (v ≈ −q/(T−t)).
+            # Local error O(h³), once: does not affect the global order.
+            q = q + h * v2
+            running = running + h * r2
+        else:
+            v3, r3 = f(t + h / 2, q + h / 2 * v2)
+            v4, r4 = f(t + h, q + h * v3)
+            q = q + h / 6 * (v1 + 2 * v2 + 2 * v3 + v4)
+            running = running + h / 6 * (r1 + 2 * r2 + 2 * r3 + r4)
+        qs.append(q)
+        vs.append(v1)
+    t_grid = torch.linspace(0.0, T, n_steps + 1, dtype=dt, device=dev)
+    return Trajectories(t_grid, torch.stack(qs), torch.stack(vs), None, running,
+                        model.terminal_reward(q))

@@ -18,13 +18,18 @@ matplotlib.use("Agg")
 import torch  # noqa: E402
 
 from .experiments import EXPERIMENTS  # noqa: E402
-from .utils import Timer, save_table, setup_torch  # noqa: E402
+from . import utils  # noqa: E402
+from .utils import Timer, save_table, set_quick, setup_torch  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("names", nargs="*",
                         help=f"experiments to run among {list(EXPERIMENTS)} (default: all)")
+    parser.add_argument("--quick", action="store_true",
+                        help="divide training budgets by 10 (smoke test, not for the report)")
+    parser.add_argument("--processes", type=int, default=None,
+                        help="worker processes for seed-parallel runs (default: half the cores)")
     args = parser.parse_args(argv)
     names = args.names or list(EXPERIMENTS)
     unknown = set(names) - set(EXPERIMENTS)
@@ -32,6 +37,10 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"unknown experiments {sorted(unknown)}; choose among {list(EXPERIMENTS)}")
 
     setup_torch()
+    set_quick(args.quick)
+    utils.PROCESSES = args.processes
+    if args.quick:
+        print("QUICK MODE: budgets / 10, results are not report-grade")
     print(f"python {platform.python_version()} | torch {torch.__version__} | "
           f"{platform.machine()} | threads {torch.get_num_threads()}")
     rows = []

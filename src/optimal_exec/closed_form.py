@@ -234,6 +234,48 @@ def lq_objective(params: ExecParams) -> float:
 
 
 # --------------------------------------------------------------------------- #
+# Discrete-time optimum on the Euler grid (reference for the policy network)
+# --------------------------------------------------------------------------- #
+
+
+def lq_discrete(params: ExecParams, n_steps: int) -> dict[str, np.ndarray | float]:
+    """Exact optimum of the Euler-discretised problem used by `model.simulate`.
+
+        max Σᵢ h [ −vᵢᵀηvᵢ − (γ/2) qᵢᵀΣqᵢ ] − A|q_N|²,   q_{i+1} = qᵢ + h vᵢ.
+
+    Backward Riccati recursion with value −qᵀPᵢq, P_N = A·I:
+        Kᵢ = (η + h P_{i+1})⁻¹ P_{i+1},  vᵢ = −Kᵢ qᵢ,  Mᵢ = I − h Kᵢ,
+        Pᵢ = h ((γ/2)Σ + Kᵢᵀ η Kᵢ) + Mᵢᵀ P_{i+1} Mᵢ.
+    The gap J_N* − J* is the time-discretisation error; J_policy − J_N* is
+    the optimisation error of the network.
+    """
+    _check_lq(params)
+    if math.isinf(params.A):
+        raise ValueError("the discrete problem needs a finite A")
+    d, h = params.d, params.T / n_steps
+    eta = np.diag(params.eta_vec)
+    run = 0.5 * params.gamma * params.Sigma
+    P = params.A * np.eye(d)
+    Ks = []
+    for _ in range(n_steps):
+        K = np.linalg.solve(eta + h * P, P)
+        M = np.eye(d) - h * K
+        P = h * (run + K.T @ eta @ K) + M.T @ P @ M
+        P = 0.5 * (P + P.T)
+        Ks.append(K)
+    Ks.reverse()
+    q = np.empty((n_steps + 1, d))
+    v = np.empty((n_steps, d))
+    q[0] = params.q0_vec
+    for i, K in enumerate(Ks):
+        v[i] = -K @ q[i]
+        q[i + 1] = q[i] + h * v[i]
+    q0 = params.q0_vec
+    return {"t": np.linspace(0.0, params.T, n_steps + 1), "q": q, "v": v,
+            "J": float(-q0 @ P @ q0)}
+
+
+# --------------------------------------------------------------------------- #
 # Deterministic paths (T4 benchmark, sanity checks)
 # --------------------------------------------------------------------------- #
 

@@ -162,3 +162,49 @@ def save_figure(fig, name: str) -> None:
     fig.savefig(FIG_DIR / f"{name}.pdf", bbox_inches="tight")
     fig.savefig(FIG_DIR / f"{name}.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
+
+
+# --------------------------------------------------------------------------- #
+# Parallel runs and quick mode
+# --------------------------------------------------------------------------- #
+
+_QUICK = False
+PROCESSES: int | None = None  # set by make_all --processes
+
+
+def set_quick(flag: bool) -> None:
+    """Quick mode divides training budgets by 10 (smoke tests only)."""
+    global _QUICK
+    _QUICK = flag
+
+
+def is_quick() -> bool:
+    return _QUICK
+
+
+def budget(n: int) -> int:
+    return max(n // 10, 10) if _QUICK else n
+
+
+def _worker_init(quick: bool) -> None:
+    torch.set_num_threads(1)
+    setup_torch()
+    set_quick(quick)
+
+
+def parallel_map(fn: Callable, jobs: Sequence, processes: int | None = None) -> list:
+    """Map a top-level function over jobs in worker processes (1 torch thread each).
+
+    Each job must seed itself (e.g. via `seed_everything(job["seed"])`), so the
+    results do not depend on scheduling. Order of the results = order of jobs.
+    """
+    import multiprocessing as mp
+    import os
+
+    processes = processes or PROCESSES or max(1, min(len(jobs), (os.cpu_count() or 2) - 1))
+    if processes == 1:
+        _worker_init(_QUICK)
+        return [fn(j) for j in jobs]
+    ctx = mp.get_context("spawn")
+    with ctx.Pool(processes, initializer=_worker_init, initargs=(_QUICK,)) as pool:
+        return pool.map(fn, jobs, chunksize=1)
