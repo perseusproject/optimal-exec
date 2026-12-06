@@ -140,8 +140,19 @@ def simulate(
     n_paths: int,
     generator: torch.Generator | None = None,
     keep_paths: bool = True,
+    q_init: Tensor | None = None,
 ) -> Trajectories:
     """Euler scheme q_{i+1} = q_i + v_i h, left-point rule for the reward.
+
+    Cross impact (Γ ≠ 0): the gain qᵀΓv is evaluated at the midpoint
+    (q_i + q_{i+1})/2, i.e. the left-point reward plus ½h vᵀΓv. Then for a
+    symmetric Γ the discrete gain Σ q_midᵀΓΔq = ½q_NᵀΓq_N − ½q_0ᵀΓq_0 is an exact
+    difference, as in continuous time; the left-point rule would add a spurious
+    cost −½h Σ vᵀΓv h. Γ = 0 in T1–T3, so nothing changes there.
+
+    Position constraint (`params.q_bound`, T4): the position is projected on
+    the box, q_{i+1} = clip(q_i + h v_i), and the effective speed
+    (q_{i+1} − q_i)/h is the one that is paid for.
 
     Y is simulated with its exact OU transition. Gradients flow through the
     policy, so `simulate(...).J.mean()` can be maximised directly.
@@ -150,7 +161,7 @@ def simulate(
     T, d = model.T, model.d
     h = T / n_steps
     dev, dt = model.q0.device, model.q0.dtype
-    q = model.q0.expand(n_paths, d).clone()
+    q = model.q0.expand(n_paths, d).clone() if q_init is None else q_init.clone()
     y = None
     liq = model.liquidity
     if liq is not None:
@@ -160,10 +171,17 @@ def simulate(
 
     running = torch.zeros(n_paths, dtype=dt, device=dev)
     qs, vs, ys = [q], [], [y]
+    bound = model.params.q_bound
+    cross = bool(model.Gamma.abs().max() > 0)
     for i in range(n_steps):
         t = torch.full((n_paths, 1), i * h, dtype=dt, device=dev)
         v = policy(t, q, y)
-        running = running + model.running_reward(q, v, y) * h
+        if bound is not None:
+            v = ((q + v * h).clamp(-bound, bound) - q) / h
+        r = model.running_reward(q, v, y)
+        if cross:
+            r = r + 0.5 * h * ((v @ model.Gamma) * v).sum(-1)
+        running = running + r * h
         q = q + v * h
         if y is not None:
             xi = torch.randn(n_paths, 1, dtype=dt, device=dev, generator=generator)
@@ -191,6 +209,9 @@ def integrate_deterministic(policy: Policy, model: ExecModel, n_steps: int) -> T
     """
     if model.liquidity is not None:
         raise ValueError("integrate_deterministic needs deterministic liquidity")
+    if model.params.q_bound is not None:
+        raise ValueError("integrate_deterministic does not handle the position constraint; "
+                         "use simulate")
     T, d = model.T, model.d
     h = T / n_steps
     dt, dev = model.q0.dtype, model.q0.device

@@ -38,7 +38,7 @@ from ..deterministic import best_deterministic_schedule, schedule_policy
 from ..model import ExecModel, simulate
 from ..pinn import train_pinn
 from ..policy import train_policy
-from ..utils import (AsyncMap, best_device, budget, mc_ci95, save_figure, save_table,
+from ..utils import (AsyncMap, best_device, budget, fmt_pm, mc_ci95, save_figure, save_table,
                      seed_everything)
 from ._common import mean_std, pinn_cfg, pm, policy_cfg, select
 
@@ -232,6 +232,15 @@ def _speed_figure(results: list[dict]) -> None:
     axes[0].legend(fontsize=8)
     fig.suptitle("T3 — the adaptive strategy trades faster when liquidity is cheap (Y < 0)")
     save_figure(fig, "t3_speed_vs_liquidity")
+    rows = []
+    for solver in ("PINN", "policy"):
+        S = np.stack([r["speed"] for r in select(results, solver=solver, nu=NU_MAIN)])
+        for j, t in enumerate(T_SPEED):
+            for y in (-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5):
+                k = int(np.argmin(np.abs(Y_GRID - y)))
+                rows.append({"solver": solver, "t": t, "Y": y,
+                             "v_adapt/v_det": fmt_pm(S[:, j, k].mean(), S[:, j, k].std(ddof=1), 3)})
+    save_table(rows, "t3_speed_vs_liquidity")
 
 
 def _paths_figure(results: list[dict]) -> None:

@@ -150,22 +150,22 @@ Paramètres : d = 1, φ = 0.5, γ = 0.8, η_t = η̄ e^{Y_t}, dY_t = −βY_t dt
 
 ### 4.2 Méthode
 
-- [ ] **PINN** sur la HJB en (t, q, y).
-- [ ] **Politique adaptative** : v_θ(t, q, Y).
-- [ ] **Meilleur calendrier déterministe** : v(t) seul (un vecteur de N valeurs ou un petit réseau de t), entraîné sur les mêmes trajectoires.
-- [ ] Nombres aléatoires communs pour toutes les comparaisons.
+- [x] **PINN** sur la HJB en (t, q, y), A = ∞, ansatz pilote −η̄e^y\|q\|^{3/2}/√(T−t), CPU float64.
+- [x] **Politique adaptative** : v_θ(t, q, Y), 4096 trajectoires par itération, GPU float32.
+- [x] **Meilleur calendrier déterministe** : calculé exactement (E[e^{Y_t}] connu, L-BFGS, sans Monte-Carlo) — `deterministic.py`.
+- [x] Nombres aléatoires communs pour toutes les comparaisons (IC de la différence appariée).
 - [ ] (Optionnel) actor-critic de L9 comme 3ᵉ solveur.
 
 ### 4.3 Validations faute de formule fermée
 
-- [ ] ν = 0 et Y ≡ 0 doivent redonner une solution déterministe (contrôle de cohérence).
-- [ ] Le PINN et la politique doivent concorder.
-- [ ] J doit converger en N et avec le nombre de trajectoires.
+- [x] ν = 0 et Y ≡ 0 doivent redonner une solution déterministe (contrôle de cohérence).
+- [x] Le PINN et la politique doivent concorder (2.06 % contre 1.97 %, écart significatif non expliqué).
+- [ ] J doit converger en N et avec le nombre de trajectoires (non fait : pourrait expliquer l'écart PINN/politique).
 
 ### 4.4 Matière pour D3
 
-- [ ] Tracer la vitesse v en fonction de Y à (t, q) fixés : on attend une liquidation plus rapide quand Y est bas (liquidité bon marché).
-- [ ] Valeur de l'adaptativité = (J_adapt − J_det) / |coût_det|, avec un IC à 95 %.
+- [x] Tracer la vitesse v en fonction de Y à (t, q) fixés (`t3_speed_vs_liquidity`).
+- [x] Valeur de l'adaptativité = (J_adapt − J_det) / |coût_det|, avec un IC à 95 % (`t3_main`), et en fonction de ν (`t3_value_vs_nu`).
 
 ---
 
@@ -186,14 +186,14 @@ Paramètres : d = 2, q₀ = 0, γ = 0.01, |qᵢ| ≤ 1, Γ = (1 2 ; 0 1).
 
 ### 5.2 Implémentation
 
-- [ ] Contrainte |qᵢ| ≤ 1 : paramétrer directement la trajectoire, q_θ(t) = tanh(·) avec q(0) = q(T) = 0, ou projeter la politique.
-- [ ] Montrer J ≥ 0.58 ; tracer la boucle apprise et son sens de parcours.
-- [ ] (b) Avec Γ symétrique, montrer que J → 0⁻.
+- [x] Contrainte |qᵢ| ≤ 1 : politique projetée sur la boîte, et référence L-BFGS-B avec bornes exactes. Le PINN utilise une pénalité κ = 100.
+- [x] Montrer J ≥ 0.58 ; tracer la boucle apprise et son sens de parcours.
+- [x] (b) Avec Γ symétrique, montrer que J → 0⁻.
 
 ### 5.3 Matière pour D4
 
-- [ ] Sans la contrainte, J est homogène de degré 2 en l'amplitude de la boucle (pour φ = 1, tous les termes sont quadratiques). Le profit est donc non borné : tracer J en fonction de la borne de position.
-- [ ] Énoncer la condition d'absence d'arbitrage dynamique (Huberman–Stanzl, Gatheral) : l'impact permanent est linéaire et Γ est symétrique (semi-définie positive en dimension d). La relier au résultat.
+- [x] Sans la contrainte, J est homogène de degré 2 en l'amplitude de la boucle (pour φ = 1, tous les termes sont quadratiques). Le profit est donc non borné : tracer J en fonction de la borne de position.
+- [x] Énoncer la condition d'absence d'arbitrage dynamique (Huberman–Stanzl, Gatheral) : l'impact permanent est linéaire et Γ est symétrique (semi-définie positive en dimension d). La relier au résultat.
 
 ---
 

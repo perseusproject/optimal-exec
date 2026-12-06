@@ -8,9 +8,10 @@ HJB (see `model.py`), with state x = (q, y) and explicit Hamiltonian:
 Choices (lecture 7, "three tricks"):
 1. Hard terminal condition, V_θ = g(t, q) + (1 − t/T) · c · Φ_θ(t/T, q/q_s, y/y_s),
    so only the PDE residual is penalised (w is not needed). Two choices of g:
-   * ansatz="plain": g = −A|q|². Fails for large A: the exact V has a boundary
-     layer of width η/A at t = T where h(t) falls from A to ≈ ηk, which Φ_θ
-     must reproduce; the limit A → ∞ is singular.
+   * ansatz="plain": g = −A|q|². Fails for large A: the exact V leaves −Aq²
+     within a boundary layer of width η/A, so this starting point is wrong by a
+     factor A(T − t)/η everywhere else. The normalised residual then saturates
+     at 1 (vanishing gradient) and V_θ stays ≈ −Aq² (FAILURES.md, E2).
    * ansatz="pilot" (default, φ = 1): g is the exact value of the pure-impact
      problem (γ = 0, Γ = 0), g = −Σᵢ A ηᵢ qᵢ² / (ηᵢ + A(T − t)), and −Σᵢ ηᵢqᵢ²/(T − t)
      when A = ∞. g carries the whole singularity; Φ_θ only learns the smooth
@@ -59,6 +60,9 @@ class PINNConfig:
     q_scale: float | None = None  # default: max(|q0|_inf, q_bound)
     y_clip: float = 4.0  # in stationary standard deviations
     sqrt_tau: bool = False  # add √(1 − t/T) as an input feature
+    # T4: the state constraint |qᵢ| ≤ q_bound is replaced by a running penalty
+    # −κ Σᵢ (|qᵢ| − q_bound)₊² in the HJB (the unconstrained problem has V = +∞).
+    box_penalty: float = 0.0
 
 
 class ValueNet(nn.Module):
@@ -86,6 +90,9 @@ class ValueNet(nn.Module):
                         else 1.0)
         self.v_scale = self.q_scale**2  # value scale: V ~ cost of liquidating q_s
         self.sqrt_tau = cfg.sqrt_tau
+        self.box_penalty = cfg.box_penalty
+        if cfg.box_penalty > 0 and p.q_bound is None:
+            raise ValueError("box_penalty needs params.q_bound")
         in_dim = 1 + model.d + (1 if liq is not None else 0) + (1 if cfg.sqrt_tau else 0)
         self.phi = MLP(in_dim, 1, cfg.width, cfg.depth)
 
@@ -127,6 +134,9 @@ def hjb_residual(
     grads = torch.autograd.grad(V.sum(), inputs, create_graph=True)
     V_t, V_q = grads[0].squeeze(-1), grads[1]
     ham = m.hjb_hamiltonian(q, V_q, y)
+    if net.box_penalty > 0:
+        b = m.params.q_bound
+        ham = ham - net.box_penalty * ((q.abs() - b).clamp_min(0.0) ** 2).sum(-1)
     res = V_t + ham
     scale = V_t.abs() + ham.abs()
     if y is not None:

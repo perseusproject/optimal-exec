@@ -38,10 +38,13 @@ from ._common import A_POLICY, N_EVAL, N_MAIN, mean_std, pinn_cfg, pm, policy_cf
 T_PLOT = np.linspace(0.0, 1.0, 201)
 # Asset 2 goes short down to ≈ −0.45 when ρ = 0.9: widen the collocation box.
 Q_RANGE = (-0.75, 1.25)
-# The hedge speed is v₂ = ∂_{q₂}V / (2η₂) with η₂ = 0.01: any error on the
-# gradient is amplified 10x relative to asset 1. With the T1 budget (10⁴
-# iterations) sup|q₂ − q₂*| ≈ 1–2·10⁻²; 2·10⁴ iterations and a wider pilot
-# noise bring it to ≈ 2–6·10⁻³ (see FAILURES.md). The policy budget is unchanged.
+# Two causes of the q₂ error with the T1 settings (FAILURES.md, E6):
+# * coverage: at ρ = 0.9 the hedge sends q₂* down to −0.44, outside the default
+#   box (−0.25, 1.25) and the pilot band (σ = 0.1 around 0); widening the box or
+#   the pilot noise divides the error by 7.5;
+# * the hedge speed is v₂ = ∂_{q₂}V / (2η₂): gradient errors are amplified by
+#   1/η₂ (measured: error ∝ η₂^−0.8), hence also 2·10⁴ iterations.
+# Together: sup|q₂ − q₂*| from 8·10⁻² to 2–6·10⁻³. The policy budget is unchanged.
 PINN_ITERS_T2 = 20_000
 PILOT_NOISE_T2 = 0.3
 

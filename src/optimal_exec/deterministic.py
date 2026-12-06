@@ -101,3 +101,84 @@ def schedule_policy(schedule: dict) -> Policy:
         return v[i].to(q.dtype).expand_as(q).clone()
 
     return pol
+
+
+# --------------------------------------------------------------------------- #
+# T4: best deterministic round trip under the position constraint
+# --------------------------------------------------------------------------- #
+
+
+def discrete_objective(q: Tensor, params: ExecParams) -> Tensor:
+    """J of a path q (shape (N+1, d)) on the Euler grid, exactly as `simulate`
+    computes it for deterministic η: left-point impact and risk, midpoint
+    cross-impact gain, terminal penalty −A|q_N|² (0 if A = ∞)."""
+    n = q.shape[0] - 1
+    h = params.T / n
+    kw = dict(dtype=q.dtype)
+    G = torch.tensor(params.Gamma_mat, **kw)
+    S = torch.tensor(params.Sigma, **kw)
+    eta = torch.tensor(params.eta_vec, **kw)
+    v = (q[1:] - q[:-1]) / h
+    qm = 0.5 * (q[1:] + q[:-1])
+    gain = ((qm @ G) * v).sum(-1)
+    temp = (eta * v.abs() ** (1.0 + params.phi)).sum(-1)
+    risk = 0.5 * params.gamma * ((q[:-1] @ S) * q[:-1]).sum(-1)
+    J = h * (gain - temp - risk).sum()
+    if not math.isinf(params.A):
+        J = J - params.A * (q[-1] ** 2).sum()
+    return J
+
+
+def best_round_trip(params: ExecParams, n_steps: int, n_starts: int = 8, seed: int = 0) -> dict:
+    """Maximise J over deterministic paths with |qᵢ| ≤ q_bound (box), q(0) = q₀.
+
+    The problem is not concave (Γ ≠ Γᵀ makes the gain an indefinite
+    quadratic form, and q ≡ 0 is a stationary point), so L-BFGS-B is started
+    from both circles of the subject and from random paths; the best local
+    optimum is returned. With A = ∞ the endpoint q_N = 0 is imposed.
+    """
+    from scipy.optimize import minimize
+
+    d, b, T = params.d, params.q_bound, params.T
+    if b is None:
+        raise ValueError("best_round_trip needs a position bound q_bound")
+    hard = math.isinf(params.A)
+    t = np.linspace(0.0, T, n_steps + 1)
+    q0 = torch.tensor(params.q0_vec, dtype=torch.float64)
+    n_free = n_steps - 1 if hard else n_steps
+
+    def full_path(x: np.ndarray) -> Tensor:
+        inner = torch.as_tensor(x, dtype=torch.float64).reshape(n_free, d)
+        parts = [q0[None], inner] + ([torch.zeros(1, d, dtype=torch.float64)] if hard else [])
+        return torch.cat(parts)
+
+    def fun(x: np.ndarray):
+        xt = torch.tensor(x, dtype=torch.float64, requires_grad=True)
+        J = discrete_objective(full_path_t(xt), params)
+        (-J).backward()
+        return -J.item(), xt.grad.numpy().copy()
+
+    def full_path_t(xt: Tensor) -> Tensor:
+        inner = xt.reshape(n_free, d)
+        parts = [q0[None], inner] + ([torch.zeros(1, d, dtype=torch.float64)] if hard else [])
+        return torch.cat(parts)
+
+    rng = np.random.default_rng(seed)
+    starts = []
+    w = 2.0 * np.pi * t / T
+    for direction in (1, -1):
+        circ = 0.5 * b * np.stack([np.cos(w) - 1.0, direction * np.sin(w)], axis=1)
+        starts.append(circ[1:n_free + 1])
+    while len(starts) < n_starts:
+        starts.append(rng.uniform(-b, b, size=(n_free, d)) * np.sin(np.pi * t[1:n_free + 1] / T)[:, None])
+
+    best = None
+    for x0 in starts:
+        res = minimize(fun, x0.ravel(), jac=True, method="L-BFGS-B",
+                       bounds=[(-b, b)] * (n_free * d),
+                       options={"maxiter": 20000, "maxfun": 40000, "ftol": 1e-15, "gtol": 1e-11})
+        if best is None or -res.fun > best["J"]:
+            best = {"J": -res.fun, "x": res.x, "success": res.success, "message": res.message}
+    q = full_path(best["x"]).numpy()
+    return {"t": t, "q": q, "v": np.diff(q, axis=0) / (T / n_steps), "J": best["J"],
+            "success": best["success"], "n_starts": n_starts}
