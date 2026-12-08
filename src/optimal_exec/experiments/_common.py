@@ -73,7 +73,10 @@ def tex_unc(mean: float, std: float | None = None, digits: int = 3,
     shift = e if exp is None and not -2 <= e <= 2 else 0
     m, s = mean / 10**shift, std / 10**shift
     lead = int(f"{s:e}"[0])
-    nd = max((1 if lead == 1 else 0) - sci(s), 0)  # decimals shown
+    last = (1 if lead == 1 else 0) - sci(s)  # decimal place of the last digit shown
+    if last < 0:  # std ≥ 10 (fixed unit): round to tens, hundreds…, not to units
+        m, s = round(m, last), round(s, last)
+    nd = max(last, 0)  # decimals shown
     body = f"{m:.{nd}f}\\pm{s:.{nd}f}"
     return f"${body}$" if shift == 0 else f"$({body})\\cdot10^{{{shift}}}$"
 

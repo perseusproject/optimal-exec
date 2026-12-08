@@ -217,7 +217,8 @@ def _main_runs(results, solver, gamma, seeds=SEEDS):
 
 def _main_outputs(results: list[dict]) -> None:
     rows, tex = [], []
-    fig, axes = plt.subplots(2, 3, figsize=figsize(1.0, 0.38), sharex=True)
+    fig, axes = plt.subplots(2, 3, figsize=figsize(1.0, 0.33), sharex=True,
+                             gridspec_kw=dict(height_ratios=(1, 1.3)))
     for j, gamma in enumerate(T1_GAMMAS):
         p_inf = t1_params(gamma, math.inf)
         kT = p_inf.k * p_inf.T
@@ -298,14 +299,23 @@ def _budget_outputs(results: list[dict]) -> list[list[str]]:
         [r"\midrule"],
         [r"\multicolumn{5}{@{}l}{\emph{Problème discret commun}, contre $q^*_{N,A}$ et $J^*_{N,A}$} \\"],
         [r"$A=10^3$, $N=200$", tex_unc(*_ms(pinn_A, "err_q_euler"), exp=-3),
-         tex_unc(*_ms(pinn_A, "gap_euler"), exp=-4),
+         tex_unc(*_ms(pinn_A, "gap_euler"), exp=-5),
          tex_unc(*_ms(pol, "err_q_sup_discrete"), exp=-3),
-         tex_unc(*_ms(pol, "rel_gap_opt"), exp=-4)],
+         tex_unc(*_ms(pol, "rel_gap_opt"), exp=-5)],
         [r"\multicolumn{5}{@{}l}{Biais de pénalité exact $J^*_A/J^*_\infty-1="
          + tex_unc(J_A / J_inf - 1, digits=2)[1:-1] + r"$} \\"],
         [r"\multicolumn{5}{@{}l}{Discrétisation exacte $J^*_{N,A}/J^*_A-1="
          + tex_unc(J_NA / J_A - 1, digits=2)[1:-1] + r"$} \\"],
     ]
+
+
+def _med_range(samples: list[list[float]]) -> tuple[np.ndarray, np.ndarray]:
+    """Median and min–max error bars over seeds, for log-scale plots: a positive
+    error with a ± std bar can reach below zero, which a log axis cannot show."""
+    med = np.array([np.median(x) for x in samples])
+    lo = med - np.array([np.min(x) for x in samples])
+    hi = np.array([np.max(x) for x in samples]) - med
+    return med, np.vstack([lo, hi])
 
 
 def _convergence_A_outputs(results: list[dict]) -> None:
@@ -320,14 +330,17 @@ def _convergence_A_outputs(results: list[dict]) -> None:
         ("PINN", "err_q_sup", r"PINN, erreur / $q^A$"),
         ("policy", "err_q_sup_discrete", r"politique, erreur / $q^A_N$"),
     ):
-        m, s = zip(*[_ms(_select(results, study="A", solver=solver, A=float(A)), key) for A in As])
+        m, s = _med_range([[r[key] for r in _select(results, study="A", solver=solver, A=float(A))]
+                           for A in As])
         ax.errorbar(As, m, yerr=s, color=STYLE[solver]["color"], ls=STYLE[solver]["ls"],
                     marker="s" if solver == "PINN" else "^", ms=3, capsize=2, lw=1.2, label=lab)
     rs_inf = _select(results, study="A", solver="PINN", A=math.inf)
     ax.axhline(_ms(rs_inf, "err_q_sup")[0], color=SERIES[0], lw=0.8, label=r"PINN à $A=\infty$")
     ax.loglog(As, 0.055 / As, color=INK, ls=":", lw=0.8, label=r"$0.055/A$")
-    ax.set(xlabel="$A$", ylabel="erreur sur l'inventaire (sup en $t$)", title=r"Convergence quand $A\to\infty$")
-    ax.legend(fontsize=6.5, loc="lower left")
+    ax.set(xlabel="$A$", ylabel="erreur sur l'inventaire (sup en $t$)")
+    # legend above the axes: inside, it covers the curves whatever the corner
+    ax.legend(fontsize=6.5, loc="lower left", bbox_to_anchor=(0, 1.02, 1, 0.2), mode="expand",
+              ncol=2, borderaxespad=0, frameon=False)
     save_figure(fig, "t1_convergence_A")
     for A, b in zip((*As, math.inf), (*bias, 0.0)):
         rp = _select(results, study="A", solver="PINN", A=float(A))
@@ -351,8 +364,8 @@ def _convergence_N_outputs(results: list[dict]) -> None:
     for n in Ns:
         rs = _select(results, study="N", n_steps=int(n))
         disc.append(abs(rs[0]["rel_err_disc"]))
-        tot.append(_ms([{"e": abs(r["rel_err_J"])} for r in rs], "e"))
-        gap.append(_ms([{"e": abs(r["rel_gap_opt"])} for r in rs], "e"))
+        tot.append([abs(r["rel_err_J"]) for r in rs])
+        gap.append([abs(r["rel_gap_opt"]) for r in rs])
         rows.append({"N": int(n), "|J_N*/J* - 1| (discretisation)": disc[-1],
                      "|J/J* - 1| (total)": _pm(rs, "rel_err_J"),
                      "J/J_N* - 1 (optimisation gap)": _pm(rs, "rel_gap_opt"),
@@ -360,16 +373,17 @@ def _convergence_N_outputs(results: list[dict]) -> None:
     fig, ax = plt.subplots(figsize=figsize(0.5, 0.31))
     ax.loglog(Ns, disc, color=INK, marker="o", ms=3, lw=1.4,
               label="discrétisation (exacte)")
-    ax.errorbar(Ns, [m for m, _ in tot], yerr=[s for _, s in tot], color=SERIES[1], marker="^",
+    tot, gap = _med_range(tot), _med_range(gap)
+    ax.errorbar(Ns, tot[0], yerr=tot[1], color=SERIES[1], marker="^",
                 ms=3, capsize=2, lw=1.2, ls="--", label="politique : totale")
-    ax.errorbar(Ns, [m for m, _ in gap], yerr=[s for _, s in gap], color=SERIES[2], marker="v",
+    ax.errorbar(Ns, gap[0], yerr=gap[1], color=SERIES[2], marker="v",
                 ms=3, capsize=2, lw=1.2, ls=":", label="politique : optimisation")
     ax.loglog(Ns, disc[0] * Ns[0] / Ns, color=INK, ls=":", lw=0.8, label=r"$O(1/N)$")
-    ax.set(xlabel="nombre de pas $N$", ylabel="erreur relative sur $J$",
-           title=r"Politique en fonction de $N$", xticks=list(N_GRID),
+    ax.set(xlabel="nombre de pas $N$", ylabel="erreur relative sur $J$", xticks=list(N_GRID),
            xticklabels=[str(n) for n in N_GRID])
     ax.minorticks_off()
-    ax.legend(fontsize=6.5, loc="upper right")
+    ax.legend(fontsize=6.5, loc="lower left", bbox_to_anchor=(0, 1.02, 1, 0.2), mode="expand",
+              ncol=2, borderaxespad=0, frameon=False)
     save_figure(fig, "t1_convergence_N")
     save_table(rows, "t1_convergence_N")
 
@@ -394,30 +408,31 @@ def _hyper_outputs(results: list[dict]) -> None:
             row[f"{solver} sup|q-q*|"] = _pm(e, "e")
             row[f"{solver} J error"] = _pm(rs, key)
             row[f"{solver} time [s]"] = _pm(rs, "seconds")
-            cells += [tex_unc(*_ms(e, "e"), exp=-3), tex_unc(*_ms(rs, key), exp=-4)]
+            cells += [tex_unc(*_ms(e, "e"), exp=-3), tex_unc(*_ms(rs, key), exp=-5)]
         rows.append(row)
-        tex.append(cells)
+        if not hp.startswith("batch"):  # PINN only, no effect beyond the seed spread: csv only
+            tex.append(cells)
     # robustness: main settings over 20 seeds, mean ± std and worst seed
     rob = {"mean": ["20 graines"], "worst": ["20 graines, la pire"]}
     for solver, key in (("PINN", "rel_err_J"), ("policy", "rel_gap_opt")):
         rs = _main_runs(results, solver, GAMMA_STUDY, SEEDS_ROBUST)
         e = [{"e": float(np.max(np.abs(r["q_plot"] - q_inf)))} for r in rs]
-        rob["mean"] += [tex_unc(*_ms(e, "e"), exp=-3), tex_unc(*_ms(rs, key), exp=-4)]
+        rob["mean"] += [tex_unc(*_ms(e, "e"), exp=-3), tex_unc(*_ms(rs, key), exp=-5)]
         rob["worst"] += [tex_unc(max(x["e"] for x in e) * 1e3, digits=2),
-                         tex_unc(max(abs(r[key]) for r in rs) * 1e4, digits=2)]
+                         tex_unc(max(abs(r[key]) for r in rs) * 1e5, digits=2)]
     save_table(rows, "t1_hyper")
     save_tex_rows(tex + [rob["mean"], rob["worst"]] + _budget_outputs(results), "t1_hyper")
 
 
 def _ablation_outputs(results: list[dict]) -> None:
     rows, tex = [], []
-    for ansatz, study, lab in (("plain", "ablation", r"PINN, ansatz $-Aq^2$"),
-                               ("pilot", "A", "PINN, ansatz pilote")):
+    for ansatz, study, lab in (("plain", "ablation", r"PINN, départ $-Aq^2$"),
+                               ("pilot", "A", "PINN, pilote")):
         rs = _select(results, study=study, solver="PINN", A=100.0)
         rows.append({"solver": f"PINN, ansatz={ansatz}", "A": 100.0,
                      "sup|q-q^A|": _pm(rs, "err_q_sup"), "rel err J": _pm(rs, "rel_err_J"),
                      "time [s]": _pm(rs, "seconds")})
-        tex.append([lab + r" ($A=100$)", tex_unc(*_ms(rs, "err_q_sup")),
+        tex.append([lab, tex_unc(*_ms(rs, "err_q_sup")),
                     tex_unc(*_ms(rs, "rel_err_J"))])
     for pilot in (False, True):
         study = "ablation" if not pilot else "main"
@@ -429,8 +444,7 @@ def _ablation_outputs(results: list[dict]) -> None:
                      "sup|q-q_{N,A}*|": _pm(rs, "err_q_sup_discrete"),
                      "J/J*_{N,A} - 1": _pm(rs, "rel_gap_opt"),
                      "time [s]": _pm(rs, "seconds")})
-        tex.append([("politique avec pilote" if pilot else "politique sans pilote")
-                    + r" ($A=10^3$)", tex_unc(*_ms(rs, "err_q_sup_discrete")),
+        tex.append(["politique, pilote" if pilot else "politique sans pilote", tex_unc(*_ms(rs, "err_q_sup_discrete")),
                     tex_unc(*_ms(rs, "rel_gap_opt"))])
     save_table(rows, "t1_ablation")
     save_tex_rows(tex, "t1_ablation")
@@ -477,6 +491,6 @@ def _d1_outputs() -> None:
         r = rows[-1]
         tex.append([f"{kT:g}", f"{r['half-life ln2/k']:.2f}", f"{r['q*(T/2)']:.3f}",
                     f"{impact:.3f}", f"{risk:.3f}", f"{100 * r['impact share']:.0f}\\,\\%",
-                    f"{tw_imp:.2f}", f"{tw_risk:.3f}"])
+                    f"{tw_imp:.3f}", f"{tw_risk:.3f}"])
     save_table(rows, "t1_d1")
     save_tex_rows(tex, "t1_d1")

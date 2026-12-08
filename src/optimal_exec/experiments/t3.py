@@ -313,8 +313,26 @@ def _main_table(pinn_res, policy_res, device: str) -> None:
     save_table(rows, "t3_grid")
 
 
+def _mc_cell(xs: list[dict], hw: float) -> str:
+    """Mean over seeds of a Monte-Carlo estimate. All seeds are evaluated on the
+    same paths, so a spread between seeds below the CI half-width says nothing
+    about the accuracy of the estimate: the mean alone is then shown, rounded at
+    the CI (the CI is in its own column)."""
+    m, s = mean_std(xs, "x")
+    if hw <= 0 or s >= hw / 2:
+        return tex_unc(m, s)
+    # at the CI, and at most three significant digits (0.1297 ± 0.0009 → 0.130)
+    decimals = -math.floor(math.log10(hw))
+    if m != 0:
+        decimals = min(decimals, 2 - math.floor(math.log10(abs(m))))
+    return f"${m:.{max(0, decimals)}f}$"
+
+
 def _ci(half_width: float) -> str:
-    """95 % CI half-width as a LaTeX cell, one significant digit."""
+    """95 % CI half-width as a LaTeX cell, one significant digit (0 for a deterministic
+    quantity, e.g. at ν = 0, where the computed half-width is round-off)."""
+    if half_width < 1e-12:
+        return "$0$"
     return "$\\pm" + tex_unc(half_width, digits=1).strip("$") + "$"
 
 
@@ -350,12 +368,15 @@ def _compare_y0(pinn_res, policy_res) -> None:
                      "value [%] policy random Y0": pm(vals["random"], "x") if vals["random"]
                      else "-",
                      "max CI half-width of the values [%]": f"{max(hws):.2g}"})
-        tex.append([label, f"${J_det:.4f}$", tex_unc(*mean_std(Jmc, "x")), _ci(J_hw),
-                    tex_unc(*mean_std(rel, "x")), tex_unc(*mean_std(vals["PINN"], "x")),
-                    tex_unc(*mean_std(vals["PINN frame"], "x")),
-                    tex_unc(*mean_std(vals["fixed"], "x")) if vals["fixed"] else "--",
-                    tex_unc(*mean_std(vals["random"], "x")) if vals["random"] else "--",
-                    _ci(max(hws))])
+        hw = max(hws)
+        # J_MC = J_det (1 + value/100): not repeated; V_θ/J_MC - 1 in %
+        tex.append([label, tex_unc(J_det, digits=3),
+                    tex_unc(*mean_std([{"x": 100 * r["x"]} for r in rel], "x"), exp=0),
+                    _mc_cell(vals["PINN"], hw),
+                    _mc_cell(vals["PINN frame"], hw),
+                    _mc_cell(vals["fixed"], hw) if vals["fixed"] else "--",
+                    _mc_cell(vals["random"], hw) if vals["random"] else "--",
+                    _ci(hw)])
 
     for y0 in Y0S:
         cells_for(NU_MAIN, y0)
@@ -394,23 +415,30 @@ def _speed_figure(pinn_res, policy_res) -> None:
     ref = S["PINN"].mean(0)  # (len T, len Y)
     bins = ((0, 1), (1, 2), (2, 3), (3, np.inf))
     for k in ("fixed", "random"):
+        # report: one row per policy, worst gap over the plotted times. The gap is
+        # |v - v_PINN| / v_det (S holds v / v_det): a relative error |v/v_PINN - 1|
+        # blows up where the PINN barely trades (large y) and hides the real failure
+        z_all = np.stack([np.abs(Y_GRID) / float(sd_y(t)) for t in T_SPEED])  # (len T, len Y)
+        err_all = np.abs(S[k] - ref[None])  # (seeds, len T, len Y)
+        cells = [{"fixed": "$Y_0=0$", "random": "$Y_0$ aléatoire"}[k]]  # header: « entraînée en »
+        for lo, hi in bins:
+            sel = (z_all >= lo) & (z_all < hi)
+            e = [{"x": float(err_all[s_][sel].max())} for s_ in range(err_all.shape[0])]
+            cells.append(tex_unc(*mean_std(e, "x")) if sel.any() else "--")
+        tex.append(cells)
         for j, t in enumerate(T_SPEED):
             z = np.abs(Y_GRID) / float(sd_y(t))
-            err = np.abs(S[k][:, j] / ref[j] - 1.0)  # (seeds, len Y)
+            err = np.abs(S[k][:, j] - ref[j])  # (seeds, len Y), in units of v_det
             row = {"policy": k, "t": t, "sd(Y_t)": float(sd_y(t))}
-            cells = [POLICY_LABELS[k] if j == 0 else "", f"{t:g}", f"{float(sd_y(t)):.2f}"]
             for lo, hi in bins:
                 sel = (z >= lo) & (z < hi)
-                name = f"max |v/v_PINN - 1|, {lo}<=|z|<{hi}"
+                name = f"max |v - v_PINN| / v_det, {lo}<=|z|<{hi}"
                 if sel.any():
                     e = [{"x": float(err[s][sel].max())} for s in range(err.shape[0])]
                     row[name] = pm(e, "x")
-                    cells.append(tex_unc(*mean_std(e, "x")))
                 else:
                     row[name] = "-"
-                    cells.append("--")
             rows.append(row)
-            tex.append(cells)
     save_table(rows, "t3_generalisation")
     save_tex_rows(tex, "t3_generalisation")
     rows = []
@@ -469,11 +497,13 @@ def _liquidity_outputs(pinn_res, policy_res) -> None:
     # LaTeX: three families side by side, (ν | value) at β = 2, (β | value) at ν = 1,
     # (β | ν | value) at a fixed stationary std; last row: largest 95 % CI half-width
     betas = sorted(set(BETA_GRID) | {BETA_MAIN})
-    fams = [[(nu, BETA_MAIN) for nu in NU_GRID], [(NU_MAIN, b) for b in betas],
+    # ν = 0 is the control of the table t3_compare: not repeated here
+    fams = [[(nu, BETA_MAIN) for nu in NU_GRID if nu > 0], [(NU_MAIN, b) for b in betas],
             [(round(SD_FIXED * math.sqrt(2 * b), 6), b) for b in betas]]
 
     def val(nu, beta):
-        return tex_unc(*mean_std(_pinn(pinn_res, nu, beta), "gain_pct"))
+        rp = _pinn(pinn_res, nu, beta)
+        return _mc_cell([{"x": r["gain_pct"]} for r in rp], max(r["gain_pct_hw"] for r in rp))
 
     tex = []
     for i in range(max(map(len, fams))):

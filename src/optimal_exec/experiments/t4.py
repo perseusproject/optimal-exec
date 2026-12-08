@@ -410,7 +410,9 @@ def _main_table(res: list[dict], refs: list[dict]) -> None:
          ms([{"x": r["J"] / ref_pol["J"]} for r in nosp], "x"), "--", "--", tex_seconds(nosp)],
         [r"\midrule"],
         [r"\multirow{3}{*}{$\begin{psmallmatrix}1&1\\1&1\end{psmallmatrix}$}",
-         "référence", tex_unc(ref_s["J"]), "--", "--", "--", "--"],
+         # the optimum is q ≡ 0, J* = 0: the computed ±1e-13 is round-off
+         "référence", "$0$" if abs(ref_s["J"]) < 1e-10 else tex_unc(ref_s["J"]),
+         "--", "--", "--", "--"],
         ["", "politique", ms(pol_s, "J"), "--", "--", "--", tex_seconds(pol_s)],
         ["", "PINN", ms(pinn_s, "J"), "--", "--", "--", tex_seconds(pinn_s)],
     ]
@@ -491,10 +493,10 @@ def _decomposition(refs: list[dict]) -> None:
                  "temporary impact cost": temp, "risk penalty": risk,
                  "terminal penalty": p.A * float(q[-1] @ q[-1]),
                  "share of steps at the bound": sat, "signed area": area}], "t4_decomposition")
-    save_tex_rows([[f"\\multicolumn{{6}}{{@{{}}l}}{{Boucle optimale ($\\varepsilon=1$) : $J={ref['J']:.4f}$ = gain "
+    save_tex_rows([[f"\\multicolumn{{5}}{{@{{}}l}}{{Boucle optimale ($\\varepsilon=1$) : $J={ref['J']:.4f}$ = gain "
                     f"${gain:.4f}$ $-$ impact ${temp:.4f}$ $-$ risque ${risk:.4f}$ $-$ pénalité "
                     f"${p.A * float(q[-1] @ q[-1]):.4f}$}} \\\\"],
-                   [f"\\multicolumn{{6}}{{@{{}}l}}{{\\quad gain : partie symétrique "
+                   [f"\\multicolumn{{5}}{{@{{}}l}}{{\\quad gain : partie symétrique "
                     f"{tex_unc(gain_sym, digits=1)} ; $2\\times$aire orientée $={2 * area:.4f}$}} \\\\"]],
                   "t4_decomposition")
 
@@ -504,8 +506,9 @@ def _loop_figure(res: list[dict], refs: list[dict]) -> None:
     ref_pinn = _find_ref(refs, sym=False, A=math.inf, N=N_EVAL_PINN)
     pol = _policy_runs(res, kind="policy", sym=False)
     pinn = pinn_runs(res)
-    fig, axes = plt.subplots(1, 2, figsize=figsize(1.0, 0.34),
-                             gridspec_kw={"width_ratios": [1, 1.35]})
+    # printed at 62 % of the text width, beside the D4 panel (t4_d4)
+    fig, axes = plt.subplots(1, 2, figsize=figsize(0.62, 0.3),
+                             gridspec_kw={"width_ratios": [1, 1.2]})
     ax = axes[0]
     ax.add_patch(plt.Rectangle((-1, -1), 2, 2, fill=False, ls="-", lw=0.6, color=GREY))
     tt = np.linspace(0, 1, 400)
@@ -527,7 +530,7 @@ def _loop_figure(res: list[dict], refs: list[dict]) -> None:
                     label=("politique" if solver == "policy" else "PINN") if i == 0 else None)
     ax.set(xlim=(-1.12, 1.12), ylim=(-1.12, 1.12), aspect="equal", xlabel="$q_1$",
            ylabel="$q_2$", title="Boucles alignées")
-    fig.legend(*ax.get_legend_handles_labels(), loc="outside upper center", ncol=4, fontsize=7.5)
+    fig.legend(*ax.get_legend_handles_labels(), loc="outside upper center", ncol=4, fontsize=7)
     ax = axes[1]
     for solver, rs, ref, lab in (("exact", None, ref_pol, "référence"),
                                  ("policy", pol, ref_pol, "politique"),
@@ -552,8 +555,9 @@ def _d4(res: list[dict], refs: list[dict]) -> None:
     save_table(rows, "t4_bound")
     # (2) threshold in the antisymmetric part of Γ
     thr_rows = []
-    fig, axes = plt.subplots(1, 2, figsize=figsize(1.0, 0.29))
-    ax = axes[0]
+    # one panel, printed beside the loop figure; the unconstrained training is
+    # reported in the D4 table (range of J over the seeds)
+    fig, ax = plt.subplots(figsize=figsize(0.37, 0.3))
     for c, eta in zip(SERIES, ETA_GRID):
         J = np.array([_find_ref(refs, A=A_POLICY_T4, N=N_POLICY, eps=e, eta=eta)["J"]
                       for e in EPS_GRID])
@@ -567,25 +571,13 @@ def _d4(res: list[dict], refs: list[dict]) -> None:
         rs = [r for r in res if r["kind"] == "policy" and r.get("eps") == e]
         m, s = mean_std(rs, "J")
         ax.errorbar([e / 0.1], [m / 0.1], yerr=[s / 0.1], fmt="s", color=INK, ms=4, capsize=2,
-                    mfc="white", label="politique ($\\eta=0.1$, 5 graines)" if e == EPS_POLICY[0]
+                    mfc="white", label="politique (5 graines)" if e == EPS_POLICY[0]
                     else None)
         thr_rows.append({"eta": 0.1, "eps": e, "eps/eta": e / 0.1,
                          "J*": f"policy {pm(rs, 'J')}"})
     ax.set(xlabel=r"asymétrie $\varepsilon T/\eta$", ylabel=r"$J^*\,T/\eta$",
-           title=r"Profit et asymétrie de $\Gamma=\Gamma_s+\varepsilon K$")
-    ax.legend(fontsize=7)
-    ax = axes[1]
-    rs = select(res, kind="free")
-    C = np.stack([r["curve"] for r in rs])
-    it = np.arange(C.shape[1])
-    ax.semilogy(it, np.clip(np.median(C, 0), 1e-3, None), color=SERIES[1], label="médiane (5 graines)")
-    ax.fill_between(it, np.clip(C.min(0), 1e-3, None), np.clip(C.max(0), 1e-3, None),
-                    color=SERIES[1], alpha=0.2, lw=0)
-    J1 = _find_ref(refs, A=A_POLICY_T4, N=N_POLICY, b=1.0)["J"]
-    ax.axhline(J1, color=INK, ls=":", lw=1, label=r"$J^*$ sous $|q_i|\leq1$")
-    ax.set(xlabel="itération", ylabel="$J$ d'entraînement",
-           title="Politique sans contrainte de position")
-    ax.legend(fontsize=7)
+           title=r"D4 : profit selon l'asymétrie")
+    ax.legend(fontsize=6.5, loc="upper left")
     save_figure(fig, "t4_d4")
     save_table(thr_rows, "t4_threshold")
     # threshold: where J*(ε) leaves 0, by a straight line through the first
@@ -613,15 +605,21 @@ def _d4(res: list[dict], refs: list[dict]) -> None:
             J_above = _find_ref(refs, A=A_POLICY_T4, N=N_POLICY, eps=EPS_POLICY[1], eta=eta)["J"]
             pol = [tex_unc(*mean_std(below_rs, "J")),
                    tex_unc(*mean_std([{"x": r["J"] / J_above} for r in above_rs], "x"))]
-        tex.append([f"{eta:g}", f"{theory:.3f}", f"{num:.3f}", tex_unc(below, digits=1), *pol])
+        # below the threshold J* = 0 up to round-off (|J*| < 1e-12, csv): not a column
+        tex.append([f"{eta:g}", f"{theory:.3f}", f"{num:.3f}", *pol])
     bounds = [_find_ref(refs, A=A_POLICY_T4, N=N_POLICY, b=b)["J"] / b**2 for b in BOUNDS]
-    final = [float(r["curve"][-1]) for r in rs]
+    free = sorted((r for r in res if r["kind"] == "free"), key=lambda r: r["seed"])
+    final = [float(r["curve"][-1]) for r in free]
     tex.append(["\\midrule"])
-    tex.append([f"\\multicolumn{{6}}{{@{{}}l}}{{Homogénéité : $J^*(b)/b^2$ de ${min(bounds):.6f}$ à "
-                f"${max(bounds):.6f}$ pour $b\\in\\{{{', '.join(f'{b:g}' for b in BOUNDS)}\\}}$}} \\\\"])
-    tex.append([f"\\multicolumn{{6}}{{@{{}}l}}{{Politique sans contrainte : $J=$ "
-                f"{tex_unc(float(np.mean(final)), float(np.std(final, ddof=1)))} après {FREE_ITERS} "
-                f"itérations (5 graines)}} \\\\"])
+    b_set = ", ".join(f"{b:g}" for b in BOUNDS)
+    spread = (max(bounds) - min(bounds)) / min(bounds)
+    b_val = f"$={np.mean(bounds):.4f}$ (écart relatif {tex_unc(max(spread, 1e-16), digits=1)})"
+    tex.append([f"\\multicolumn{{5}}{{@{{}}l}}{{Homogénéité : $J^*(b)/b^2$ {b_val} pour "
+                f"$b\\in\\{{{b_set}\\}}$}} \\\\"])
+    # J of an unbounded training only tells that it keeps growing: its spread over
+    # seeds is meaningless, so the range over the seeds is given
+    tex.append([f"\\multicolumn{{5}}{{@{{}}l}}{{Politique sans contrainte : $J$ de ${min(final):.0f}$ à "
+                f"${max(final):.0f}$ après {FREE_ITERS} itérations (5 graines)}} \\\\"])
     rows_thr.append({"eta": "J*(b)/b^2, b in " + str(BOUNDS),
                      "threshold theory": min(bounds), "threshold numerical": max(bounds)})
     rows_thr.append({"eta": "unconstrained policy, final training J (5 seeds)",
@@ -631,4 +629,4 @@ def _d4(res: list[dict], refs: list[dict]) -> None:
     save_tex_rows(tex, "t4_d4")
     save_table([{"seed": r["seed"], "J after training": float(r["curve"][-1]),
                  "J at iteration 500": float(r["curve"][min(500, len(r["curve"]) - 1)])}
-                for r in rs], "t4_unconstrained")
+                for r in free], "t4_unconstrained")

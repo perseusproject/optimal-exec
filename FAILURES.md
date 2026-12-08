@@ -167,3 +167,41 @@ Chiffres officiels (`make_all t4`, table `t4_pinn_constraint` ; 10 graines, une 
 - T2 : domaine × itérations du PINN ; balayage de η₂ (conséquence pratique de l'amplification 1/η₂) ; points hors grille avec plusieurs paramètres modifiés, dont σ₂ ≠ σ₁ ; 20 graines à ρ = 0.9 ; contrainte de vente à découvert q₂ ≥ −c (référence exacte par L-BFGS-B, `deterministic.best_floored_schedule`, et réseau de politique avec projection, `ExecParams.q_min`).
 - T3 : sensibilité à Y₀ ∈ {±1, ±0.5} (le PINN résout la HJB pour tout y : pas de réentraînement) ; balayage de β à ν fixé et à variance stationnaire fixée ; politique entraînée avec Y₀ aléatoire (`PolicyConfig.y0_spread`) contre politique entraînée en Y₀ = 0 ; écart des politiques au PINN par tranche de |y|/sd(Y_t) ; PINN évalué sur le problème de la politique.
 - T4 : comparaison des traitements de la contrainte (pénalité, boîte, boîte + condition au bord) ; sensibilité du PINN ; métriques de forme et de vitesse des boucles (après rotation) ; seuil d'asymétrie ε* = 2πη/T (D4).
+
+## 2026-12-08 : calcul complet de T1–T3, échecs et erreurs de présentation
+
+**E12 — T2, PINN : solutions fausses quand la couverture est bon marché.**
+- Sur les 110 entraînements PINN de T2, 12 convergent vers une autre solution de la HJB : |q₂| ≈ 10 au lieu de ≈ 0.5, J/J* de 29 à 244. Il n'y a pas de cas intermédiaire : tous les autres ont J/J* − 1 ≤ 0.012. Critère retenu : J > 2J* (`t2._spurious`).
+- Où (5 graines) : η₂ = 10⁻³ (2/5), η₂ = 3·10⁻³ (4/5), η₂ = 10⁻³ sur le domaine élargi [−1.25 ; 1.25]² (4/5), (ρ, η₂, γ) = (0.7, 3·10⁻³, 2) (2/5). Aucun cas à η₂ ≥ 10⁻² (0/20 au réglage principal).
+- Cause probable : la vitesse v₂ = ∂_{q₂}V/2η₂ amplifie l'erreur du gradient par 1/η₂. Élargir le domaine n'aide pas (4/5 au lieu de 2/5).
+- Détectable sans formule fermée : résidu final ≥ 1.8·10⁻⁴ pour les 12 solutions fausses, ≤ 4.6·10⁻⁵ pour les 98 autres (≤ 10⁻⁵ à 20k itérations).
+- Sur les autres graines, à η₂ = 10⁻³ : couverture à 2.7 ± 0.4 % près, gain à 0.08 ± 0.05 % près. La politique n'a pas ce mode d'échec : couverture à 1.4 ± 0.5 %, gain à 0.03 %.
+- Présentation : les graines fausses sont comptées à part et exclues des statistiques. Quand elles sont majoritaires, seul leur nombre est donné (table `t2_sens`). Avant, le rapport affichait `6 ± 9` et `(−1 ± 2)·10⁴`. Il ne montrait pas non plus η₂ = 3·10⁻³, la ligne où l'échec est le plus fréquent, parce qu'il ne gardait qu'un η₂ par décade.
+- Remède possible, non appliqué : la meilleure de deux initialisations selon le résidu, comme en T4.
+
+**E13 — T2, domaine de T1.** Avec les points de collocation de T1, q₂* (jusqu'à −0.44) sort du domaine : à 20k itérations, l'erreur relative sur la couverture est de 7 ± 3 %, contre 0.39 ± 0.09 % sur [−0.75 ; 1.25]² (19 fois moins). Doubler ensuite les itérations ne gagne qu'un facteur 1.6.
+
+**E14 — T3 : politique entraînée en Y₀ = 0, évaluée ailleurs.**
+- À Y₀ = −1, la valeur de l'adaptativité vaut −2.4 ± 0.3 %, pire que le calendrier déterministe ; le PINN donne 0.988 ± 0.009 % sur le même problème.
+- La politique n'accélère pas quand la liquidité est exceptionnellement bonne : à t = 0.1, elle plafonne à v/v_det ≈ 1.5 pour y < −0.5, contre 4.6 pour le PINN à y = −2. Écart au PINN : 3.30 ± 0.05 v_det au-delà de 3 écarts-types de Y_t.
+- Remède appliqué : entraîner avec Y₀ aléatoire, ce qui ramène la politique au PINN à 0.03 près pour tout Y₀.
+
+**E15 — T3, biais de V_θ.** V_θ(0, q₀, Y₀) diffère de la valeur Monte-Carlo de sa propre politique de 0.13 à 0.8 % selon Y₀ (erreur du premier ordre sur V, du second sur J). La valeur de l'adaptativité est donc mesurée par Monte-Carlo apparié, jamais sur V_θ.
+
+**E16 — Erreurs de présentation corrigées (revue du 08/12).**
+- **Temps de calcul :** donnés avec un ± sur les graines. Ils dépendent de la machine et de sa charge, pas de la graine ; ce sont maintenant des moyennes indicatives (`tex_seconds`).
+- **Moyenne ± écart-type de populations bimodales** (T4 : `0.6 ± 0.8` ; T2 : `6 ± 9`) : les graines fausses sont désormais comptées à part.
+- **Entraînement non borné** (politique de T4 sans contrainte) : `405 ± 9` décrivait une durée d'entraînement, pas un résultat ; le rapport donne maintenant la plage, 394 à 418 après 1500 itérations.
+- **Monte-Carlo de T3 :** toutes les graines partagent les mêmes trajectoires, donc un écart-type entre graines plus petit que l'IC ne dit rien de la précision. La valeur est alors donnée seule, arrondie à l'IC (`t3._mc_cell`). À ν = 0, la demi-largeur calculée (4·10⁻¹⁹) est un arrondi numérique : elle est affichée comme 0.
+- **Métrique de généralisation de T3 :** l'erreur relative |v/v_PINN − 1| explose là où le PINN ne traite presque pas (y grand) et cachait le vrai échec. Elle est remplacée par l'écart absolu |v − v_PINN|/v_det.
+- **Échelles log :** des barres ± écart-type passaient sous zéro ; elles sont remplacées par la médiane et le min–max.
+- **Gains exacts nuls :** affichés `1.3·10⁻¹⁴`, maintenant 0.
+- **`tex_unc` :** un écart-type ≥ 10, dans une unité fixée, n'était pas arrondi (`−525 ± 336`) ; il l'est maintenant au premier chiffre significatif (`−500 ± 300`).
+- **Nombres du texte vérifiés contre les données :** D3 annonçait 10 fois moins vite à y = +2 (en réalité 12 fois : v/v_det = 0.086) et un rapport de 0.8 à 1.7 à t = 0.9 (en réalité 0.77 à 1.42).
+- **Régression de la table D4 (corrigée le 08/12 au soir) :** après le retrait du panneau « politique sans contrainte », la variable `rs` de `t4._d4` désignait les runs de politique à ε fixé, et la ligne affichait « J de 0 à 0 ». Les runs sans contrainte sont maintenant sélectionnés explicitement (`kind == "free"`) ; la table redonne 394 à 418.
+- **Figure D2, carte du gain :** l'échelle log de l'axe η₂/σ₂² était posée *après* `clabel`. Les trous découpés pour les étiquettes étaient calculés sur un axe linéaire, où le bas de la carte est écrasé, et effaçaient toute la partie η₂/σ₂² < 0.04 des courbes 1 %, 5 % et 20 %. Défaut présent depuis l'origine de la figure ; l'échelle est maintenant posée avant.
+- **Précision des tableaux, revue du 08/12 au soir :**
+  - colonnes redondantes retirées : gain estimé de T2 (c'est J/J* − 1 à un facteur près), J_MC de T3 (= J_det × (1 + valeur)), erreur sur J dans la sensibilité de T2, max |J*| sous le seuil en D4 (un arrondi numérique) ;
+  - unités fixes par colonne ;
+  - Monte-Carlo de T3 : 3 chiffres significatifs au plus ;
+  - valeurs exactes nulles affichées 0 (`−6.91·10⁻¹⁴` → 0 pour Γ symétrique).

@@ -65,6 +65,9 @@ PINN_ITERS_T2 = 20_000
 DOMAIN_STUDY = (("T1", 10_000), ("T1", 20_000), ("wide", 10_000), ("wide", 20_000),
                 ("wide", 40_000), ("wider", 20_000))
 ETA2_GRID = (0.001, 0.003, 0.01, 0.03, 0.1, 1.0)
+# rows of the report's table: the cheap hedges (where the PINN fails), the main case and the
+# expensive end; η₂ = 0.03 and 0.1 only interpolate (csv only)
+ETA2_REPORT = (0.001, 0.003, 0.01, 1.0)
 # off-grid points (η₂ = 1 at ρ = 0.9 comes from the η₂ study)
 OFFGRID = (
     ("faible corrélation", dict(rho=0.2)),
@@ -210,8 +213,23 @@ def runs(results: list[dict], solver: str, seeds=SEEDS, **kw) -> list[dict]:
             and all(r.get(k) == v for k, v in want.items())]
 
 
-def _gain_cell(rs: list[dict]) -> str:
-    return tex_unc(*mean_std(rs, "gain_pct"))
+def _exact_cell(x: float) -> str:
+    """An exact gain, three significant digits; a zero gain is computed as ±1e-12
+    (round-off): print 0."""
+    return "$0$" if abs(x) < 1e-9 else tex_unc(x, digits=3)
+
+
+def _spurious(r: dict) -> bool:
+    """PINN converged to another solution of the HJB: J more than doubled (|q₂| ≈ 10).
+
+    Observable without the closed form: the final residual is then ≥ 1.8·10⁻⁴,
+    against ≤ 4.6·10⁻⁵ for every other run of T2.
+    """
+    return r["rel_err_J"] > 1.0
+
+
+def _ok(rs: list[dict]) -> list[dict]:
+    return [r for r in rs if not _spurious(r)]
 
 
 def _main_outputs(results: list[dict]) -> None:
@@ -222,14 +240,14 @@ def _main_outputs(results: list[dict]) -> None:
         for i in range(2):
             axes[i].plot(T_PLOT, q_ex[:, i], color=c, lw=2.2, alpha=0.35)
         for solver in ("PINN", "policy"):
-            rs = runs(results, solver, rho=rho)
-            Q = np.stack([r["q_plot"] for r in rs])
+            Q = np.stack([r["q_plot"] for r in runs(results, solver, rho=rho)])
             for i in range(2):
                 axes[i].plot(T_PLOT, Q[:, :, i].mean(0), color=c, ls=STYLE[solver]["ls"],
                              lw=1.1)
-            for seeds, lab in ((SEEDS, "5"), (SEEDS_ROBUST, "20")):
-                if lab == "20" and rho != 0.9:
-                    continue
+        for seeds, lab in ((SEEDS, "5"), (SEEDS_ROBUST, "20")):
+            if lab == "20" and rho != 0.9:
+                continue
+            for solver in ("PINN", "policy"):
                 rs = runs(results, solver, seeds, rho=rho)
                 rows.append({
                     "rho": rho, "seeds": len(rs), "solver": solver,
@@ -246,13 +264,19 @@ def _main_outputs(results: list[dict]) -> None:
                     "worst |gain error| [% cost]":
                         f"{max(abs(r['gain_pct'] - r['gain_exact_pct']) for r in rs):.2g}",
                     "|q_T|": pm(rs, "abs_qT"), "time [s]": pm(rs, "seconds")})
+                if rho == 0.9 and lab == "5":  # a subset of the 20 seeds: csv only
+                    continue
+                # fixed units per column; the estimated gain is given by its error (in
+                # 10⁻³ point): « 21.0222 ± 0.0006 against 21.0233 » only says that
+                gain_err = [{"x": r["gain_pct"] - r["gain_exact_pct"]} for r in rs]
                 tex.append([f"{rho:g}" + (" (20 graines)" if lab == "20" else "")
                             if solver == "PINN" else "",
                             "PINN" if solver == "PINN" else "politique",
-                            tex_unc(*mean_std(rs, "err_q1_sup")),
-                            tex_unc(*mean_std(rs, "err_q2_sup")),
-                            tex_unc(*mean_std(rs, "rel_err_J")),
-                            _gain_cell(rs), tex_unc(rs[0]["gain_exact_pct"], digits=4)])
+                            tex_unc(*mean_std(rs, "err_q1_sup"), exp=-3),
+                            tex_unc(*mean_std(rs, "err_q2_sup"), exp=-3),
+                            tex_unc(*mean_std(rs, "rel_err_J"), exp=-5),
+                            _exact_cell(rs[0]["gain_exact_pct"]),
+                            tex_unc(*mean_std(gain_err, "x"), exp=-3)])
     for ax, lab in zip(axes, ("$q_{1,t}$ (actif à liquider)", "$q_{2,t}$ (actif de couverture)")):
         ax.set(xlabel="$t$", title=lab)
     h = [plt.Line2D([], [], color=c, lw=1.5, label=f"$\\rho={r:g}$")
@@ -272,43 +296,70 @@ def _gain_err(rs: list[dict]) -> list[dict]:
 
 
 def _sens_row(rs: list[dict]) -> dict:
-    return {"sup|q2-q2*|": pm(rs, "err_q2_sup"), "relative": pm(rs, "rel_err_q2"),
-            "J/J* - 1": pm(rs, "rel_err_J"),
-            "gain error [% of the gain]": pm(_gain_err(rs), "e"),
-            "time [s]": pm(rs, "seconds")}
+    ok, bad = _ok(rs), [r for r in rs if _spurious(r)]
+    row = {"spurious (J/J* > 2)": f"{len(bad)}/{len(rs)}",
+           "sup|q2-q2*| (others)": pm(ok, "err_q2_sup"), "relative (others)": pm(ok, "rel_err_q2"),
+           "J/J* - 1 (others)": pm(ok, "rel_err_J"),
+           "gain error [% of the gain] (others)": pm(_gain_err(ok), "e"),
+           "time [s]": pm(rs, "seconds")}
+    if "final_loss" in rs[0]:
+        row["max final loss (others)"] = max(r["final_loss"] for r in ok)
+        row["min final loss (spurious)"] = min((r["final_loss"] for r in bad), default=math.nan)
+    return row
 
 
 def _sens_tex(rs: list[dict]) -> list[str]:
-    return [tex_unc(*mean_std(rs, "rel_err_q2")), tex_unc(*mean_std(rs, "rel_err_J")),
-            tex_unc(*mean_std(_gain_err(rs), "e"))]
+    """Statistics over the non-spurious seeds; † marks a cell with spurious seeds.
+
+    When most seeds are spurious, a mean ± std over the one or two others means
+    nothing: the cell gives the count only.
+    """
+    ok = _ok(rs)
+    n_bad = len(rs) - len(ok)
+    if 2 * len(ok) < len(rs):
+        return [f"\\multicolumn{{2}}{{c}}{{{n_bad} graines fausses sur {len(rs)}}}"]
+    # fixed units per column: hedge error in %, gain error in 10⁻² % of the gain (the
+    # error on J is the gain error times gain/J*: not repeated)
+    cells = [tex_unc(*mean_std([{"x": 100 * r["rel_err_q2"]} for r in ok], "x"), exp=0),
+             tex_unc(*mean_std(_gain_err(ok), "e"), exp=-2)]
+    if n_bad:
+        cells[0] += r"\rlap{$^\dagger$}"
+    return cells
 
 
 def _sensitivity_outputs(results: list[dict]) -> None:
     """ρ = 0.9: PINN domain × iterations, then cost of the hedge η₂ (both solvers)."""
     # LaTeX: one table, three blocks with the same columns (η₂, joint variation, domain)
     def head(text: str) -> list[list[str]]:
-        return [[r"\midrule"], [f"\\multicolumn{{8}}{{@{{}}l}}{{{text}}} \\\\"]]
+        return [[r"\midrule"], [f"\\multicolumn{{6}}{{@{{}}l}}{{{text}}} \\\\"]]
 
     dom_rows, dom_tex = [], []
     for dom, it in DOMAIN_STUDY:
         rs = runs(results, "PINN", rho=0.9, dom=dom, iters=it)
         dom_rows.append({"study": "domain", "domain": dom, "iterations": it, **_sens_row(rs)})
+        if (dom, it) == ("T1", 10_000):  # same failure as T1 at 20k iterations: csv only
+            continue
         lo = DOMAINS[dom]["q_range"][0]
         dom_tex.append([f"$[{lo:g},1.25]^2$, ${DOMAINS[dom]['pilot_noise']:g}$, {it // 1000}k",
-                        "", *_sens_tex(rs), "", "", ""])
+                        "", *_sens_tex(rs), "", ""])
     save_table(dom_rows, "t2_domain")
 
     rows, tex = [], []
     for e in ETA2_GRID:
+        in_report = e in ETA2_REPORT  # the intermediate costs only interpolate: csv only
         cells = [f"$\\eta_2={e:g}$",
-                 tex_unc(runs(results, 'PINN', rho=0.9, eta2=e)[0]['gain_exact_pct'], digits=3)]
+                 _exact_cell(runs(results, 'PINN', rho=0.9, eta2=e)[0]['gain_exact_pct'])]
         for solver in ("PINN", "policy"):
             rs = runs(results, solver, rho=0.9, eta2=e)
             rows.append({"eta2": e, "solver": solver, **_sens_row(rs)})
             cells += _sens_tex(rs)
-        tex.append(cells)
+        if in_report:
+            tex.append(cells)
     rs = runs(results, "PINN", rho=0.9, eta2=ETA2_GRID[0], dom="wider")
     rows.append({"eta2": ETA2_GRID[0], "solver": "PINN, wider domain", **_sens_row(rs)})
+    lo = DOMAINS["wider"]["q_range"][0]
+    tex.insert(1, [f"$\\eta_2={ETA2_GRID[0]:g}$, $[{lo:g},1.25]^2$", "", *_sens_tex(rs),
+                   "", ""])  # right under the same η₂ on the main domain
     save_table(rows, "t2_eta2")
     save_tex_rows(
         head(r"\emph{Coût de la couverture} ($\rho=0.9$)")[1:] + tex
@@ -319,11 +370,12 @@ def _sensitivity_outputs(results: list[dict]) -> None:
     # slope of the PINN hedge error in η₂ (log-log least squares over seeds)
     x, y = [], []
     for e in ETA2_GRID:
-        for r in runs(results, "PINN", rho=0.9, eta2=e):
+        for r in _ok(runs(results, "PINN", rho=0.9, eta2=e)):
             x.append(math.log(e))
             y.append(math.log(r["err_q2_sup"]))
     slope = np.polyfit(x, y, 1)[0] if len(set(x)) > 1 else math.nan
-    save_table([{"fit": "log sup|q2 - q2*| vs log eta2, PINN, rho = 0.9", "slope": slope}],
+    save_table([{"fit": "log sup|q2 - q2*| vs log eta2, PINN, rho = 0.9, spurious runs excluded",
+                 "slope": slope}],
                "t2_eta2_slope")
 
 
@@ -334,12 +386,13 @@ def _offgrid_outputs(results: list[dict]) -> list[list[str]]:
         par = ", ".join(f"{k}={v:g}" for k, v in kw.items())
         rows.append({"point": label, "params": par,
                      "exact gain [% cost]": rp[0]["gain_exact_pct"],
-                     "PINN gain [% cost]": pm(rp, "gain_pct"),
+                     "PINN spurious (J/J* > 2)": f"{len(rp) - len(_ok(rp))}/{len(rp)}",
+                     "PINN gain [% cost] (others)": pm(_ok(rp), "gain_pct"),
                      "policy gain [% cost]": pm(rq, "gain_pct"),
                      "policy exact (discrete)": rq[0]["gain_exact_pct"],
-                     "PINN gain error [% of gain]": pm(_gain_err(rp), "e"),
+                     "PINN gain error [% of gain] (others)": pm(_gain_err(_ok(rp)), "e"),
                      "policy gain error [% of gain]": pm(_gain_err(rq), "e"),
-                     "PINN sup|q2-q2*|": pm(rp, "err_q2_sup"),
+                     "PINN sup|q2-q2*| (others)": pm(_ok(rp), "err_q2_sup"),
                      "policy sup|q2-q2*|": pm(rq, "err_q2_sup"),
                      "max|q2*|": float(np.max(np.abs(cf.lq_inventory(
                          T_PLOT, _params(_job('PINN', 0, **kw), math.inf))[0][:, 1])))})
@@ -347,7 +400,7 @@ def _offgrid_outputs(results: list[dict]) -> list[list[str]]:
             continue
         pretty = {"rho": r"\rho", "eta2": r"\eta_2", "gamma": r"\gamma", "sigma2": r"\sigma_2"}
         tex.append(["$" + ",\\,".join(f"{pretty[k]}={v:g}" for k, v in kw.items()) + "$",
-                    tex_unc(rp[0]["gain_exact_pct"], digits=3), *_sens_tex(rp), *_sens_tex(rq)])
+                    _exact_cell(rp[0]["gain_exact_pct"]), *_sens_tex(rp), *_sens_tex(rq)])
     save_table(rows, "t2_offgrid")
     return tex
 
@@ -371,7 +424,7 @@ def _d2_outputs(results: list[dict]) -> None:
         p = _params(dict(rho=0.9, eta2=e2, gamma=0.8, sigma2=1.0, c=math.inf), math.inf)
         q, _ = cf.lq_inventory(t, p)
         axes[0].plot(t, q[:, 1] / q[:, 0], color=cmap(0.35 + 0.6 * k / (len(e2s) - 1)), lw=1.4,
-                     label=f"$\\eta_2/\\sigma_2^2={e2:g}$")
+                     label=f"${e2:g}$")
     for rho in (0.5, 0.9):
         for e2 in (1e-4, 1e-2):
             p = _params(dict(rho=rho, eta2=e2, gamma=0.8, sigma2=1.0, c=math.inf), math.inf)
@@ -388,16 +441,21 @@ def _d2_outputs(results: list[dict]) -> None:
     axes[0].text(0.02, -0.86, r"$-\rho\sigma_1/\sigma_2$", fontsize=7)
     axes[0].set(xlabel="$t$", ylabel="$q_2/q_1$", title=r"Ratio de couverture, $\rho=0.9$",
                 ylim=(-1.0, 0.02))
-    axes[0].legend(fontsize=6.5, loc="upper right")
+    # short labels under a title: the legend stays above the slowest curve (≈ -0.45)
+    axes[0].legend(fontsize=6.5, loc="upper right", title=r"$\eta_2/\sigma_2^2$",
+                   title_fontsize=6.5)
     save_table(hedge_rows, "t2_hedge")
     # (b) gain map over (ρ, η₂/σ₂²); σ₂ only enters through η₂/σ₂²
     rhos = np.linspace(0.0, 0.99, 67)
     ratios = np.logspace(-3, 1, 61)
     G = np.array([[_gain_pct(r, e) for r in rhos] for e in ratios])
+    axes[1].set_yscale("log")  # before clabel: the inline gaps are cut in display space
     im = axes[1].pcolormesh(rhos, ratios, np.clip(G, 0.1, 100), norm=LogNorm(0.1, 100),
                             cmap=SEQ_CMAP, shading="auto", rasterized=True)
     cs = axes[1].contour(rhos, ratios, G, levels=[1, 5, 20], colors=INK, linewidths=0.8)
-    axes[1].clabel(cs, fmt="%g %%", fontsize=6.5)
+    # labels placed away from the T2 points (the 20 % line passes through ρ = 0.9)
+    axes[1].clabel(cs, fmt="%g %%", fontsize=6.5,
+                   manual=[(0.2, 0.01), (0.43, 0.003), (0.8, 0.003)])
     for rho in T2_RHOS:
         axes[1].plot(rho, 0.01, "o", color=SERIES[1], ms=4)
     axes[1].set(yscale="log", xlabel=r"$\rho$", ylabel=r"$\eta_2/\sigma_2^2$",
@@ -434,14 +492,14 @@ def _d2_outputs(results: list[dict]) -> None:
                          "policy min q2": pm(rs, "min_q2"),
                          "J/J* - 1": pm(rs, "rel_err_J")})
             tex.append([f"{rho:g}" if c == SHORT_C_POLICY[0] else "", f"{c:g}",
-                        tex_unc(rs[0]["gain_exact_pct"], digits=3), tex_unc(m, s),
+                        _exact_cell(rs[0]["gain_exact_pct"]), tex_unc(m, s),
                         tex_unc(*mean_std(rs, "rel_err_J"))])
         rows.append({"rho": rho, "c": "inf", "exact gain [% cost]": g_inf})
         if not all(r["success"] for r in refs):
             print(f"[t2] warning: a floored reference did not converge at rho = {rho}")
     axes[2].set(xlabel="limite de vente à découvert $c$", ylabel="gain (% du coût)",
                 title=r"Contrainte $q_2\geq-c$")
-    axes[2].legend(fontsize=6.5, loc="lower right")
+    axes[2].legend(fontsize=6.5, loc="center right")  # between the two plateaus
     save_figure(fig, "t2_d2")
     save_table(rows, "t2_short")
     save_tex_rows(tex, "t2_short")
