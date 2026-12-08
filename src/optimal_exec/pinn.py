@@ -23,6 +23,9 @@ Choices (lecture 7, "three tricks"):
      near T; `sqrt_tau=True` adds √(1 − t/T) to the network inputs.
 2. Collocation law ν: t ~ U[0, T]; q from a mixture of a uniform box and a
    noisy TWAP pilot q₀(1 − t/T); y ~ N(0, stationary OU variance) clipped.
+   Position constraint (T4): either a penalty outside the box (`box_penalty`)
+   or the HJB on the box with the state-constraint condition on its faces
+   (`state_constraint`).
 3. The sup over v is replaced by its closed form (`model.hamiltonian`).
 
 Residual normalisation: near t = T the terms of the residual scale like A²q²/η.
@@ -63,6 +66,16 @@ class PINNConfig:
     # T4: the state constraint |qᵢ| ≤ q_bound is replaced by a running penalty
     # −κ Σᵢ (|qᵢ| − q_bound)₊² in the HJB (the unconstrained problem has V = +∞).
     box_penalty: float = 0.0
+    # T4, alternative to the penalty: the HJB is posed on the box itself. q is
+    # drawn in the box (q_range is ignored), a share `frac_boundary` of the
+    # points is put on its faces (a share `frac_corner` of those on a corner),
+    # and there the sup of the Hamiltonian only runs over inward speeds
+    # (`ExecModel.hjb_hamiltonian`). No information then comes from outside the box.
+    state_constraint: bool = False
+    frac_boundary: float = 0.2
+    frac_corner: float = 0.1
+    # ablation: same collocation points, but the unconstrained sup on the faces
+    face_condition: bool = True
 
 
 class ValueNet(nn.Module):
@@ -93,6 +106,11 @@ class ValueNet(nn.Module):
         self.box_penalty = cfg.box_penalty
         if cfg.box_penalty > 0 and p.q_bound is None:
             raise ValueError("box_penalty needs params.q_bound")
+        self.state_constraint = cfg.state_constraint  # collocation in the box
+        if cfg.state_constraint and p.q_bound is None:
+            raise ValueError("state_constraint needs params.q_bound")
+        # inward speeds only on the faces (the boundary condition itself)
+        self.face_condition = cfg.state_constraint and cfg.face_condition
         in_dim = 1 + model.d + (1 if liq is not None else 0) + (1 if cfg.sqrt_tau else 0)
         self.phi = MLP(in_dim, 1, cfg.width, cfg.depth)
 
@@ -133,7 +151,7 @@ def hjb_residual(
     V = net(t, q, y)
     grads = torch.autograd.grad(V.sum(), inputs, create_graph=True)
     V_t, V_q = grads[0].squeeze(-1), grads[1]
-    ham = m.hjb_hamiltonian(q, V_q, y)
+    ham = m.hjb_hamiltonian(q, V_q, y, state_constraint=net.face_condition)
     if net.box_penalty > 0:
         b = m.params.q_bound
         ham = ham - net.box_penalty * ((q.abs() - b).clamp_min(0.0) ** 2).sum(-1)
@@ -158,11 +176,23 @@ def sample_collocation(
     kw = dict(dtype=m.q0.dtype, device=m.q0.device, generator=generator)
     t = torch.rand(n, 1, **kw) * m.T
     lo, hi = cfg.q_range
+    if net.state_constraint:
+        lo, hi = -m.params.q_bound / net.q_scale, m.params.q_bound / net.q_scale
     q_box = (lo + (hi - lo) * torch.rand(n, m.d, **kw)) * net.q_scale
     pilot = m.q0 * (1.0 - t / m.T)
     q_pil = pilot + cfg.pilot_noise * net.q_scale * torch.randn(n, m.d, **kw)
     use_pilot = torch.rand(n, 1, **kw) < cfg.frac_pilot
     q = torch.where(use_pilot, q_pil, q_box)
+    if net.state_constraint:
+        b = m.params.q_bound
+        q = q.clamp(-b, b)
+        # faces: one coordinate set to ±b; corners: all of them
+        sign = torch.where(torch.rand(n, m.d, **kw) < 0.5, -1.0, 1.0).to(q.dtype)
+        k = torch.randint(m.d, (n, 1), generator=generator, device=q.device)
+        coord = torch.zeros(n, m.d, dtype=torch.bool, device=q.device).scatter_(1, k, True)
+        on_bd = torch.rand(n, 1, **kw) < cfg.frac_boundary
+        corner = torch.rand(n, 1, **kw) < cfg.frac_corner
+        q = torch.where(on_bd & (coord | corner), sign * b, q)
     y = None
     if m.liquidity is not None:
         y = (net.y_scale * torch.randn(n, 1, **kw)).clamp(

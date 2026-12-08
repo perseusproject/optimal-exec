@@ -61,3 +61,31 @@ def test_reference_round_trip_beats_circle_and_scales_like_b_squared():
     assert r2["J"] == pytest.approx(4.0 * r1["J"], rel=1e-6)
     rs = best_round_trip(t4_params(symmetric=True, A=math.inf), 100, n_starts=2)
     assert abs(rs["J"]) < 1e-8
+
+
+def test_state_constraint_hamiltonian_keeps_only_inward_speeds():
+    m = ExecModel(t4_params(A=math.inf))
+    q = torch.tensor([[1.0, 0.0], [-1.0, 1.0], [0.5, 0.0]])
+    p = torch.tensor([[1.0, 1.0], [-1.0, -2.0], [1.0, 1.0]])  # target ∂_qV + Γᵀq
+    dV = p - q @ m.Gamma
+    H = m.hjb_hamiltonian(q, dV, state_constraint=True)
+    risk = 0.5 * 0.01 * (q**2).sum(-1)
+    # face q₁ = +1, p₁ > 0 points outward: the q₁ part is 0.
+    # corner (−1, +1): p₁ < 0 points outward (part 0), p₂ < 0 inward (kept).
+    expected = torch.tensor([1 / 0.4, 4 / 0.4, 2 / 0.4]) - risk
+    torch.testing.assert_close(H, expected)
+    torch.testing.assert_close(H[2], m.hjb_hamiltonian(q, dV)[2])  # inside: unchanged
+
+
+def test_state_constraint_collocation_lies_in_the_box_with_faces_and_corners():
+    from optimal_exec.pinn import PINNConfig, ValueNet, sample_collocation
+
+    p = t4_params(A=math.inf)
+    cfg = PINNConfig(state_constraint=True, frac_pilot=0.0, q_range=(-1.5, 1.5))
+    net = ValueNet(ExecModel(p), cfg)
+    _, q, _ = sample_collocation(net, cfg, 40_000, torch.Generator().manual_seed(0))
+    on = q.abs() == 1.0
+    assert q.abs().max().item() <= 1.0
+    assert on.any(-1).double().mean().item() == pytest.approx(0.2, abs=0.01)
+    assert on.all(-1).double().mean().item() == pytest.approx(0.02, abs=0.004)
+    assert (q[on.any(-1)] > 0).double().mean().item() == pytest.approx(0.5, abs=0.02)

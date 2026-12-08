@@ -182,3 +182,50 @@ def best_round_trip(params: ExecParams, n_steps: int, n_starts: int = 8, seed: i
     q = full_path(best["x"]).numpy()
     return {"t": t, "q": q, "v": np.diff(q, axis=0) / (T / n_steps), "J": best["J"],
             "success": best["success"], "n_starts": n_starts}
+
+
+# --------------------------------------------------------------------------- #
+# D2: optimal schedule under a short-sale limit (lower bound per asset)
+# --------------------------------------------------------------------------- #
+
+
+def best_floored_schedule(params: ExecParams, n_steps: int) -> dict:
+    """Maximise J over paths on the Euler grid with qᵢ ≥ q_minᵢ (Γ = 0, φ = 1).
+
+    The objective is then a concave quadratic and the constraint set convex:
+    the optimum is unique and L-BFGS-B from one start finds it. It is the
+    exact optimum of the discrete problem that `simulate` poses with
+    `params.q_min`; without a finite floor it coincides with
+    `closed_form.lq_discrete`. With A = ∞ the endpoint q_N = 0 is imposed.
+    """
+    from scipy.optimize import minimize
+
+    if params.q_min is None:
+        raise ValueError("best_floored_schedule needs params.q_min")
+    if params.phi != 1.0 or np.any(params.Gamma_mat != 0.0) or params.liquidity is not None:
+        raise ValueError("best_floored_schedule needs phi = 1, Gamma = 0, constant eta")
+    d, T = params.d, params.T
+    hard = math.isinf(params.A)
+    n_free = n_steps - 1 if hard else n_steps
+    t = np.linspace(0.0, T, n_steps + 1)
+    q0 = torch.tensor(params.q0_vec, dtype=torch.float64)
+    end = [torch.zeros(1, d, dtype=torch.float64)] if hard else []
+
+    def path(xt: Tensor) -> Tensor:
+        return torch.cat([q0[None], xt.reshape(n_free, d)] + end)
+
+    def fun(x: np.ndarray):
+        xt = torch.tensor(x, dtype=torch.float64, requires_grad=True)
+        J = discrete_objective(path(xt), params)
+        (-J).backward()
+        return -J.item(), xt.grad.numpy().copy()
+
+    lo = [None if not np.isfinite(m) else float(m) for m in params.q_min]
+    x0 = np.maximum(np.outer(1.0 - t[1:n_free + 1] / T, params.q0_vec),
+                    np.nan_to_num(np.asarray(params.q_min, float), neginf=-np.inf))
+    res = minimize(fun, x0.ravel(), jac=True, method="L-BFGS-B",
+                   bounds=[(lo[i % d], None) for i in range(n_free * d)],
+                   options={"maxiter": 50000, "maxfun": 100000, "ftol": 1e-16, "gtol": 1e-12})
+    q = path(torch.tensor(res.x)).numpy()
+    return {"t": t, "q": q, "v": np.diff(q, axis=0) / (T / n_steps), "J": -res.fun,
+            "success": bool(res.success), "message": res.message}

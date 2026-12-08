@@ -102,9 +102,25 @@ class ExecModel:
 
     # -- HJB pieces --------------------------------------------------------- #
 
-    def hjb_hamiltonian(self, q: Tensor, dV_dq: Tensor, y: Tensor | None = None) -> Tensor:
-        """sup_v [ (∂_qV + Γᵀq)·v − Σᵢ ηᵢ|vᵢ|^{1+φ} ] − (γ/2) qᵀΣq, shape (n,)."""
+    def hjb_hamiltonian(
+        self, q: Tensor, dV_dq: Tensor, y: Tensor | None = None, state_constraint: bool = False
+    ) -> Tensor:
+        """sup_v [ (∂_qV + Γᵀq)·v − Σᵢ ηᵢ|vᵢ|^{1+φ} ] − (γ/2) qᵀΣq, shape (n,).
+
+        state_constraint=True (T4): where |qᵢ| ≥ q_bound the sup runs over the
+        speeds that do not leave the box only, vᵢ ≤ 0 at qᵢ = +b and vᵢ ≥ 0 at
+        qᵢ = −b (state-constraint condition, Soner 1986). The sup is separable
+        and v*(p) has the sign of p, so this amounts to replacing pᵢ by
+        min(pᵢ, 0) at qᵢ = +b and by max(pᵢ, 0) at qᵢ = −b. Inside the box nothing
+        changes.
+        """
         p = dV_dq + q @ self.Gamma  # (q @ Γ)_j = (Γᵀq)_j
+        if state_constraint:
+            b = self.params.q_bound
+            if b is None:
+                raise ValueError("state_constraint needs params.q_bound")
+            p = torch.where(q >= b, p.clamp_max(0.0), p)
+            p = torch.where(q <= -b, p.clamp_min(0.0), p)
         h = hamiltonian(p, self.eta_at(y), self.phi).sum(-1)
         return h - 0.5 * self.gamma * ((q @ self.Sigma) * q).sum(-1)
 
@@ -141,6 +157,7 @@ def simulate(
     generator: torch.Generator | None = None,
     keep_paths: bool = True,
     q_init: Tensor | None = None,
+    y_init: Tensor | None = None,
 ) -> Trajectories:
     """Euler scheme q_{i+1} = q_i + v_i h, left-point rule for the reward.
 
@@ -152,9 +169,11 @@ def simulate(
 
     Position constraint (`params.q_bound`, T4): the position is projected on
     the box, q_{i+1} = clip(q_i + h v_i), and the effective speed
-    (q_{i+1} − q_i)/h is the one that is paid for.
+    (q_{i+1} − q_i)/h is the one that is paid for. A lower bound per asset
+    (`params.q_min`, short-sale limit of D2) is enforced the same way.
 
-    Y is simulated with its exact OU transition. Gradients flow through the
+    Y is simulated with its exact OU transition, from Y₀ = liquidity.y0 or
+    from `y_init` (one value per path). Gradients flow through the
     policy, so `simulate(...).J.mean()` can be maximised directly.
     The policy only sees (t_i, q_i, y_i): no look-ahead.
     """
@@ -165,19 +184,24 @@ def simulate(
     y = None
     liq = model.liquidity
     if liq is not None:
-        y = torch.full((n_paths, 1), liq.y0, dtype=dt, device=dev)
+        y = (torch.full((n_paths, 1), liq.y0, dtype=dt, device=dev) if y_init is None
+             else y_init.clone())
         decay = math.exp(-liq.beta * h)
         sd = liq.nu * math.sqrt((1 - math.exp(-2 * liq.beta * h)) / (2 * liq.beta))
 
     running = torch.zeros(n_paths, dtype=dt, device=dev)
     qs, vs, ys = [q], [], [y]
     bound = model.params.q_bound
+    floor = (None if model.params.q_min is None
+             else torch.tensor(model.params.q_min, dtype=dt, device=dev))
     cross = bool(model.Gamma.abs().max() > 0)
     for i in range(n_steps):
         t = torch.full((n_paths, 1), i * h, dtype=dt, device=dev)
         v = policy(t, q, y)
         if bound is not None:
             v = ((q + v * h).clamp(-bound, bound) - q) / h
+        if floor is not None:
+            v = (torch.maximum(q + v * h, floor) - q) / h
         r = model.running_reward(q, v, y)
         if cross:
             r = r + 0.5 * h * ((v @ model.Gamma) * v).sum(-1)
@@ -209,7 +233,7 @@ def integrate_deterministic(policy: Policy, model: ExecModel, n_steps: int) -> T
     """
     if model.liquidity is not None:
         raise ValueError("integrate_deterministic needs deterministic liquidity")
-    if model.params.q_bound is not None:
+    if model.params.q_bound is not None or model.params.q_min is not None:
         raise ValueError("integrate_deterministic does not handle the position constraint; "
                          "use simulate")
     T, d = model.T, model.d

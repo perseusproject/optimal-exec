@@ -53,6 +53,10 @@ class PolicyConfig:
     # fraction of the iterations that use the spread; the remaining ones
     # fine-tune on the actual problem (all paths from q₀)
     spread_fraction: float = 1.0
+    # T3: start the training paths from Y₀ ~ U[y₀ − s, y₀ + s] (path 0 stays
+    # at y₀), so that the feedback is learned for any initial liquidity state
+    # and not only around the y₀ of the problem. 0 = all paths start at y₀.
+    y0_spread: float = 0.0
 
 
 class PolicyNet(nn.Module):
@@ -132,8 +136,13 @@ def train_policy(
                                generator=generator)
                 q_init = model.q0 + cfg.q0_spread * (2.0 * u - 1.0)
                 q_init[0] = model.q0
+            y_init = None
+            if cfg.y0_spread > 0 and model.liquidity is not None:
+                u = torch.rand(cfg.n_paths, 1, dtype=dtype, device=device, generator=generator)
+                y_init = model.liquidity.y0 + cfg.y0_spread * (2.0 * u - 1.0)
+                y_init[0] = model.liquidity.y0
             tr = simulate(net, model, cfg.n_steps, cfg.n_paths, generator, keep_paths=False,
-                          q_init=q_init)
+                          q_init=q_init, y_init=y_init)
             J = tr.J.mean()
             opt.zero_grad(set_to_none=True)
             (-J).backward()

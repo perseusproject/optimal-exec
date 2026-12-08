@@ -41,6 +41,9 @@ def _check_lq(params: ExecParams) -> None:
         raise ValueError("closed forms need Gamma = 0")
     if params.liquidity is not None:
         raise ValueError("closed forms need deterministic liquidity")
+    if params.q_min is not None and np.isfinite(params.q_min).any():
+        raise ValueError("closed forms ignore the position floor q_min; "
+                         "use deterministic.best_floored_schedule")
 
 
 # --------------------------------------------------------------------------- #

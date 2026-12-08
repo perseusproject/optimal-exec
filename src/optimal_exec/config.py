@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RESULTS_DIR = ROOT / "results"
 FIG_DIR = RESULTS_DIR / "figures"
 TABLE_DIR = RESULTS_DIR / "tables"
+RAW_DIR = RESULTS_DIR / "raw"  # per-job results (cache, resumable runs)
 
 # Large terminal penalty used when a finite A is needed (simulation, PINN).
 DEFAULT_A = 1e3
@@ -54,6 +55,8 @@ class ExecParams:
     replaced by η̄ e^{Y_t} and `eta` is ignored. `A = math.inf` means the hard
     constraint q_T = 0 (closed forms only). `q_bound` is the position
     constraint |qᵢ| ≤ q_bound of T4, enforced by the solver's parametrisation.
+    `q_min` is a lower bound per asset, qᵢ ≥ q_minᵢ (−inf: none), e.g. the
+    short-sale limit q₂ ≥ −c of D2; enforced like `q_bound` by projection.
     """
 
     q0: tuple[float, ...] = (1.0,)
@@ -67,6 +70,7 @@ class ExecParams:
     Gamma: tuple[tuple[float, ...], ...] | None = None
     liquidity: StochasticLiquidity | None = None
     q_bound: float | None = None
+    q_min: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         d = len(self.q0)
@@ -80,6 +84,8 @@ class ExecParams:
             raise ValueError("Gamma must be a d x d matrix")
         if self.liquidity is not None and d != 1:
             raise ValueError("stochastic liquidity is only implemented for d = 1")
+        if self.q_min is not None and len(self.q_min) != d:
+            raise ValueError("q_min must have one entry per asset")
         if self.phi <= 0 or self.T <= 0 or self.gamma < 0 or self.A < 0:
             raise ValueError("need phi > 0, T > 0, gamma >= 0, A >= 0")
 
