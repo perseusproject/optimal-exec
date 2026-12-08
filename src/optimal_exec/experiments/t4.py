@@ -57,7 +57,7 @@ from ..policy import evaluate, train_policy
 from ..utils import (GREY, INK, SERIES, STYLE, budget, figsize, parallel_map, save_figure,
                      save_table, seed_everything)
 from ._common import (SEEDS_ROBUST, mean_std, pinn_cfg, pm, policy_cfg, save_tex_rows, select,
-                      tex_unc)
+                      tex_seconds, tex_unc)
 
 A_POLICY_T4 = 1e3
 N_POLICY = 200
@@ -403,16 +403,16 @@ def _main_table(res: list[dict], refs: list[dict]) -> None:
         [r"\multirow{4}{*}{$\begin{psmallmatrix}1&2\\0&1\end{psmallmatrix}$}",
          r"référence ($10^3$, 200)", tex_unc(ref_pol["J"], digits=5), "$1$", "--", "--", "--"],
         ["", r"politique ($10^3$, 200)", ms(pol, "J"), ms(pol, "ratio"), ms(pol, "hausdorff"),
-         ms(pol, "err_speed"), ms(pol, "seconds")],
+         ms(pol, "err_speed"), tex_seconds(pol)],
         ["", r"PINN ($\infty$, 2000)", ms(pinn, "J"), ms(pinn, "ratio"), ms(pinn, "hausdorff"),
-         ms(pinn, "err_speed"), ms(pinn, "seconds")],
+         ms(pinn, "err_speed"), tex_seconds(pinn)],
         ["", r"politique, sans dispersion de $q_0$", ms(nosp, "J"),
-         ms([{"x": r["J"] / ref_pol["J"]} for r in nosp], "x"), "--", "--", ms(nosp, "seconds")],
+         ms([{"x": r["J"] / ref_pol["J"]} for r in nosp], "x"), "--", "--", tex_seconds(nosp)],
         [r"\midrule"],
         [r"\multirow{3}{*}{$\begin{psmallmatrix}1&1\\1&1\end{psmallmatrix}$}",
          "référence", tex_unc(ref_s["J"]), "--", "--", "--", "--"],
-        ["", "politique", ms(pol_s, "J"), "--", "--", "--", ms(pol_s, "seconds")],
-        ["", "PINN", ms(pinn_s, "J"), "--", "--", "--", ms(pinn_s, "seconds")],
+        ["", "politique", ms(pol_s, "J"), "--", "--", "--", tex_seconds(pol_s)],
+        ["", "PINN", ms(pinn_s, "J"), "--", "--", "--", tex_seconds(pinn_s)],
     ]
     save_tex_rows(tex, "t4_main")
 
@@ -458,14 +458,20 @@ def _sensitivity_table(res: list[dict], refs: list[dict]) -> None:
         trainings = [r for r in res if r["kind"] == "pinn" and r["cfg"] == "box + BC"
                      and r.get("var", "") == var and not r["sym"] and r["seed"] in SEEDS]
         n_sp = sum(_spurious(r, ref["J"]) for r in trainings)
-        rows.append({"variant": label, "J/J*": pm(rs, "ratio"), "V00/J*-1": pm(rs, "rel_V00"),
-                     "J/J* from |q|=0.3": pm(rs, "ring_J"),
-                     "|V/J*-1| at |q|=0.3": pm(rs, "ring_V"),
+        # a seed whose two initialisations are both spurious is a failure of the
+        # selection: counted apart, as in the constraint table (a mean ± std over a
+        # bimodal sample would describe neither mode)
+        ok = [r for r in rs if not _spurious(r, ref["J"])]
+        rows.append({"variant": label, "J/J* (all)": pm(rs, "ratio"),
+                     "failed seeds (selected run spurious)": f"{len(rs) - len(ok)}/{len(rs)}",
+                     "J/J* (others)": pm(ok, "ratio"), "V00/J*-1 (others)": pm(ok, "rel_V00"),
+                     "J/J* from |q|=0.3 (others)": pm(ok, "ring_J"),
+                     "|V/J*-1| at |q|=0.3 (others)": pm(ok, "ring_V"),
                      "spurious trainings": f"{n_sp}/{len(trainings)}",
                      "time [s]": pm(rs, "seconds")})
-        tex.append([label, tex_unc(*mean_std(rs, "ratio")), tex_unc(*mean_std(rs, "rel_V00")),
-                    tex_unc(*mean_std(rs, "ring_J")), f"{n_sp}/{len(trainings)}",
-                    tex_unc(*mean_std(rs, "seconds"))])
+        tex.append([label, f"{len(rs) - len(ok)}/{len(rs)}", tex_unc(*mean_std(ok, "ratio")),
+                    tex_unc(*mean_std(ok, "rel_V00")), f"{n_sp}/{len(trainings)}",
+                    tex_seconds(rs), ""])
     save_table(rows, "t4_pinn_sensitivity")
     save_tex_rows(tex, "t4_pinn_sensitivity")
 

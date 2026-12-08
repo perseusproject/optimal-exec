@@ -1,4 +1,4 @@
-# Reste à faire (état au 2026-12-08, 11 h 10)
+# Reste à faire (état au 2026-12-08 ; calculs relancés à 14 h 10)
 
 ## 1. Où en sont les calculs
 
@@ -93,11 +93,9 @@ Les marques `\todo{...}` en rouge sont dans le PDF : `grep -n todo rapport/main.
   - point décimal partout ;
   - ν, ν_T et w du PINN indiqués.
 - [ ] `FAILURES.md` : ajouter les échecs T2/T3 du calcul complet, avec leurs chiffres.
-- [ ] Supprimer les sorties obsolètes de `results/tables/` :
-  - `t1_budget.tex`, `t2_eta2.tex`, `t2_domain.tex`, `t2_offgrid.tex` ;
-  - `t3_main.*`, `t3_validation.*`, `t3_value_vs_nu.*` ;
-  - `t2_gain*`, `ref_*`, `timings.*` du 5 décembre ;
-  - à vérifier avant suppression.
+- [x] Sorties obsolètes (plus produites par le code, non citées) retirées de `results/` le 08/12 à 14 h 10 :
+  `t2_gain_map`, `t2_hedge_ratio`, `t3_value_vs_nu`, `t4_unbounded` (figures), `t2_gain.*`, `t3_value_vs_nu.*`,
+  `t1_budget.tex`, `t2_eta2.tex`, `t2_domain.tex`, `t2_offgrid.tex` (tableaux).
 - [ ] `uv run pytest -q`.
 - [ ] Idéalement, un `make_all` final complet pour vérifier la reproductibilité avec des graines fixées.
 - [ ] Rien n'a été commité : commiter seulement à la demande.

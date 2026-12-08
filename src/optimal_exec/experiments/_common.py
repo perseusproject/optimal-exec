@@ -78,6 +78,14 @@ def tex_unc(mean: float, std: float | None = None, digits: int = 3,
     return f"${body}$" if shift == 0 else f"$({body})\\cdot10^{{{shift}}}$"
 
 
+def tex_seconds(rs: list[dict], key: str = "seconds") -> str:
+    """Mean wall-clock time, two significant digits and no spread: a run time
+    depends on the machine and its load, not on the seed, so a ± over seeds
+    would carry no information."""
+    m = float(np.mean([r[key] for r in rs]))
+    return f"{m:.2g}" if m < 100 else f"{m:.0f}"
+
+
 def tex_unc_rs(rs: list[dict], key: str) -> str:
     return tex_unc(*mean_std(rs, key))
 

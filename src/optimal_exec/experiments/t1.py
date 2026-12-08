@@ -42,7 +42,7 @@ from ..policy import evaluate, train_policy
 from ..utils import (INK, SERIES, STYLE, budget, figsize, parallel_map, save_figure, save_table,
                      seed_everything)
 from ._common import (A_POLICY, N_EVAL, N_MAIN, PINN_ITERS, POLICY_ITERS, SEEDS_ROBUST,
-                      pinn_cfg, policy_cfg, save_tex_rows, tex_unc)
+                      pinn_cfg, policy_cfg, save_tex_rows, tex_seconds, tex_unc)
 from ._common import mean_std as _ms
 from ._common import pm as _pm
 from ._common import select as _select
@@ -250,7 +250,7 @@ def _main_outputs(results: list[dict]) -> None:
                         tex_unc(*_ms(rs, "err_v_end")), tex_unc(*_ms(rs, "rel_err_J")),
                         tex_unc(*_ms(rs, "rel_err_V0")) if solver == "PINN"
                         else tex_unc(*_ms(rs, "rel_gap_opt")),
-                        tex_unc(*_ms(rs, "seconds"))])
+                        tex_seconds(rs)])
         ax.set(title=f"$kT={kT:g}$", ylabel="$q_t$" if j == 0 else None)
         axe.axvspan(T_END, 1.0, color="#efefef", lw=0)
         axe.set(xlabel="$t$", ylabel="$|v_t/v^*_t-1|$" if j == 0 else None)
