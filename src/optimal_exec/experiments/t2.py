@@ -88,6 +88,7 @@ OFFGRID = (
     ("conjoint", dict(rho=0.7, eta2=0.003, gamma=2.0)),
     (r"$\rho<0$, $\sigma_2=\frac12$", dict(rho=-0.6, eta2=0.02, gamma=1.5, sigma2=0.5)),
 )
+OFFGRID_REPORT = ("faible corrélation", "faible aversion")  # D2: when the hedge is not worth it
 SHORT_RHOS = (0.5, 0.9)
 SHORT_C_POLICY = (0.0, 0.1, 0.2)
 SHORT_C_REF = tuple(np.round(np.linspace(0.0, 0.5, 26), 3))
@@ -378,10 +379,10 @@ def _sensitivity_outputs(results: list[dict]) -> None:
         rs = runs(results, "PINN", rho=0.9, dom=dom, iters=it)
         dom_rows.append({"study": "domain", "domain": dom, "iterations": it, **_sens_row(rs),
                          **_init_row(trainings(results, "PINN", rho=0.9, dom=dom, iters=it))})
-        if (dom, it) == ("T1", 10_000):  # same failure as T1 at 20k iterations: csv only
+        if it != PINN_ITERS_T2 or dom == "wider":  # report: T1's domain against ours; csv: all
             continue
         lo = DOMAINS[dom]["q_range"][0]
-        dom_tex.append([f"$[{lo:g},1.25]^2$, ${DOMAINS[dom]['pilot_noise']:g}$, {it // 1000}k",
+        dom_tex.append([f"$[{lo:g},1.25]^2$, ${DOMAINS[dom]['pilot_noise']:g}$",
                         "", *_sens_tex(rs), "", ""])
     save_table(dom_rows, "t2_domain")
 
@@ -407,8 +408,8 @@ def _sensitivity_outputs(results: list[dict]) -> None:
     save_table(rows, "t2_eta2")
     save_tex_rows(
         head(r"\emph{Coût de la couverture} ($\rho=0.9$)")[1:] + tex
-        + head(r"\emph{Variation conjointe des paramètres}") + _offgrid_outputs(results)
-        + head(r"\emph{PINN : domaine de $q/q_0$, écart-type de la bande pilote, itérations}"
+        + head(r"\emph{Corrélation ou aversion au risque faibles}") + _offgrid_outputs(results)
+        + head(r"\emph{PINN : domaine de $q/q_0$ et écart-type de la bande pilote}"
                r" ($\rho=0.9$, $\eta_2=0.01$)") + dom_tex,
         "t2_sens")
     # slope of the PINN hedge error in η₂ (log-log least squares over seeds)
@@ -440,7 +441,7 @@ def _offgrid_outputs(results: list[dict]) -> list[list[str]]:
                      "policy sup|q2-q2*|": pm(rq, "err_q2_sup"),
                      "max|q2*|": float(np.max(np.abs(cf.lq_inventory(
                          T_PLOT, _params(_job('PINN', 0, **kw), math.inf))[0][:, 1])))})
-        if kw == {"rho": 0.9, "eta2": 1.0}:  # already in the η₂ block
+        if label not in OFFGRID_REPORT:  # η₂ = 1 is in the η₂ block; the joint variations: csv only
             continue
         pretty = {"rho": r"\rho", "eta2": r"\eta_2", "gamma": r"\gamma", "sigma2": r"\sigma_2"}
         tex.append(["$" + ",\\,".join(f"{pretty[k]}={v:g}" for k, v in kw.items()) + "$",

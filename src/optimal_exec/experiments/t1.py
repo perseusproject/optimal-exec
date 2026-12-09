@@ -61,12 +61,15 @@ HYPER = {  # one change at a time from the main settings; n_iter in units of the
     "lr=1e-3": dict(lr=1e-3), "lr=1e-2": dict(lr=1e-2),
     "batch=256": dict(batch=256), "batch=4096": dict(batch=4096),  # PINN only
     "iters/2": dict(n_iter=0.5), "iters*2": dict(n_iter=2.0),
+    "iters*4": dict(n_iter=4.0),  # PINN only: where its error stops falling
 }
+HYPER_REPORT = ("", "iters/2", "iters*2", "iters*4")  # rows printed in the report: convergence in iterations
 HYPER_LABELS = {
     "": "réglage principal", "width=32": "largeur 32", "width=128": "largeur 128",
     "depth=2": "2 couches", "depth=4": "4 couches", "lr=1e-3": r"taux $10^{-3}$",
     "lr=1e-2": r"taux $10^{-2}$", "batch=256": "lots de 256", "batch=4096": "lots de 4096",
     "iters/2": "itérations $\\div2$", "iters*2": "itérations $\\times2$",
+    "iters*4": "itérations $\\times4$",
 }
 
 
@@ -187,7 +190,7 @@ def _jobs() -> list[dict]:
         for hp in HYPER:
             jobs.append({"study": "hyper", "solver": "PINN", "gamma": GAMMA_STUDY, "A": math.inf,
                          "hp": hp, "seed": s})
-            if not hp.startswith("batch"):
+            if not hp.startswith("batch") and hp != "iters*4":  # PINN only
                 jobs.append({"study": "hyper", "solver": "policy", "gamma": GAMMA_STUDY,
                              "A": A_POLICY, "n_steps": N_MAIN, "hp": hp, "seed": s})
     for j in jobs:
@@ -199,7 +202,7 @@ def _jobs() -> list[dict]:
 def _cost(job: dict) -> float:
     c = job["n_steps"] if job["solver"] == "policy" else 200
     hp = job.get("hp", "")
-    return c * (2 if hp == "iters*2" else 3 if hp == "batch=4096" else 1)
+    return c * (2 if hp == "iters*2" else 4 if hp == "iters*4" else 3 if hp == "batch=4096" else 1)
 
 
 def run() -> None:
@@ -306,15 +309,11 @@ def _budget_outputs(results: list[dict]) -> list[list[str]]:
     # LaTeX: appended to the hyperparameter table (same units), see _hyper_outputs
     return [
         [r"\midrule"],
-        [r"\multicolumn{5}{@{}l}{\emph{Problème discret commun}, contre $q^*_{N,A}$ et $J^*_{N,A}$} \\"],
+        [r"\multicolumn{5}{@{}l}{\emph{Même problème discret}, contre $q^*_{N,A}$, $J^*_{N,A}$} \\"],
         [r"$A=10^3$, $N=200$", tex_unc(*_ms(pinn_A, "err_q_euler"), exp=-3),
          tex_unc(*_ms(pinn_A, "gap_euler"), exp=-5),
          tex_unc(*_ms(pol, "err_q_sup_discrete"), exp=-3),
          tex_unc(*_ms(pol, "rel_gap_opt"), exp=-5)],
-        [r"\multicolumn{5}{@{}l}{Biais de pénalité exact $J^*_A/J^*_\infty-1="
-         + tex_unc(J_A / J_inf - 1, digits=2)[1:-1] + r"$} \\"],
-        [r"\multicolumn{5}{@{}l}{Discrétisation exacte $J^*_{N,A}/J^*_A-1="
-         + tex_unc(J_NA / J_A - 1, digits=2)[1:-1] + r"$} \\"],
     ]
 
 
@@ -419,10 +418,10 @@ def _hyper_outputs(results: list[dict]) -> None:
             row[f"{solver} time [s]"] = _pm(rs, "seconds")
             cells += [tex_unc(*_ms(e, "e"), exp=-3), tex_unc(*_ms(rs, key), exp=-5)]
         rows.append(row)
-        if not hp.startswith("batch"):  # PINN only, no effect beyond the seed spread: csv only
+        if hp in HYPER_REPORT:  # the other variants: csv only
             tex.append(cells)
     # robustness: main settings over 20 seeds, mean ± std and worst seed
-    rob = {"mean": ["20 graines"], "worst": ["20 graines, la pire"]}
+    rob = {"mean": ["20 graines"], "worst": ["pire de 20 graines"]}
     for solver, key in (("PINN", "rel_err_J"), ("policy", "rel_gap_opt")):
         rs = _main_runs(results, solver, GAMMA_STUDY, SEEDS_ROBUST)
         e = [{"e": float(np.max(np.abs(r["q_plot"] - q_inf)))} for r in rs]
@@ -430,7 +429,7 @@ def _hyper_outputs(results: list[dict]) -> None:
         rob["worst"] += [tex_unc(max(x["e"] for x in e) * 1e3, digits=2),
                          tex_unc(max(abs(r[key]) for r in rs) * 1e5, digits=2)]
     save_table(rows, "t1_hyper")
-    save_tex_rows(tex + [rob["mean"], rob["worst"]] + _budget_outputs(results), "t1_hyper")
+    save_tex_rows(tex + [rob["worst"]] + _budget_outputs(results), "t1_hyper")
 
 
 def _ablation_outputs(results: list[dict]) -> None:

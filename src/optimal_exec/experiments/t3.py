@@ -336,6 +336,9 @@ def _ci(half_width: float) -> str:
     return "$\\pm" + tex_unc(half_width, digits=1).strip("$") + "$"
 
 
+Y0_REPORT = (-1.0, 0.0, 1.0)  # rows of the report's table
+
+
 def _compare_y0(pinn_res, policy_res) -> None:
     """Synthetic comparison for each initial liquidity state Y₀ (ν = 1), plus the
     ν = 0 sanity check: deterministic optimum, Monte-Carlo value of the PINN
@@ -369,6 +372,8 @@ def _compare_y0(pinn_res, policy_res) -> None:
                      else "-",
                      "max CI half-width of the values [%]": f"{max(hws):.2g}"})
         hw = max(hws)
+        if nu == NU_MAIN and y0 not in Y0_REPORT:  # intermediate Y₀ only interpolate: csv only
+            return
         # J_MC = J_det (1 + value/100): not repeated; V_θ/J_MC - 1 in %
         tex.append([label, tex_unc(J_det, digits=3),
                     tex_unc(*mean_std([{"x": 100 * r["x"]} for r in rel], "x"), exp=0),

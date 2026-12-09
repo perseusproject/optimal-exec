@@ -76,6 +76,15 @@ class PINNConfig:
     frac_corner: float = 0.1
     # ablation: same collocation points, but the unconstrained sup on the faces
     face_condition: bool = True
+    # diagnostics of the T4 loop (defaults: off). A share `frac_near_corner` of the
+    # points is drawn within `near_corner_width` of a corner of the box (both
+    # coordinates); a share `rar_frac` is resampled among `rar_pool` times as many
+    # candidates with probability ∝ |residual| (residual-based adaptive sampling).
+    frac_near_corner: float = 0.0
+    near_corner_width: float = 0.2
+    frac_near_face: float = 0.0  # same, one coordinate only: within the width of a face
+    rar_frac: float = 0.0
+    rar_pool: int = 4
 
 
 class ValueNet(nn.Module):
@@ -193,6 +202,18 @@ def sample_collocation(
         on_bd = torch.rand(n, 1, **kw) < cfg.frac_boundary
         corner = torch.rand(n, 1, **kw) < cfg.frac_corner
         q = torch.where(on_bd & (coord | corner), sign * b, q)
+        if cfg.frac_near_corner > 0:
+            near = torch.rand(n, 1, **kw) < cfg.frac_near_corner
+            s2 = torch.where(torch.rand(n, m.d, **kw) < 0.5, -1.0, 1.0).to(q.dtype)
+            q_c = s2 * (b - cfg.near_corner_width * b * torch.rand(n, m.d, **kw))
+            q = torch.where(near, q_c, q)
+        if cfg.frac_near_face > 0:
+            near = torch.rand(n, 1, **kw) < cfg.frac_near_face
+            s1 = torch.where(torch.rand(n, 1, **kw) < 0.5, -1.0, 1.0).to(q.dtype)
+            k1 = torch.randint(m.d, (n, 1), generator=generator, device=q.device)
+            one = torch.zeros(n, m.d, dtype=torch.bool, device=q.device).scatter_(1, k1, True)
+            x = s1 * (b - cfg.near_corner_width * b * torch.rand(n, 1, **kw))
+            q = torch.where(near & one, x.expand_as(q), q)
     y = None
     if m.liquidity is not None:
         y = (net.y_scale * torch.randn(n, 1, **kw)).clamp(
@@ -228,6 +249,20 @@ class PINNResult:
         return pol
 
 
+def _rar(net, cfg, t, q, y, generator):
+    """Replace a share `rar_frac` of the batch by points drawn among a pool of
+    candidates with probability ∝ |residual| (no gradient flows through the choice)."""
+    k = int(cfg.rar_frac * cfg.batch)
+    tp, qp, yp = sample_collocation(net, cfg, cfg.rar_pool * k, generator)
+    w = hjb_residual(net, tp, qp, yp, cfg.normalise).detach().abs() + 1e-12
+    idx = torch.multinomial(w, k, replacement=False, generator=generator)
+    t = torch.cat([t[k:], tp[idx].detach()])
+    q = torch.cat([q[k:], qp[idx].detach()])
+    if y is not None:
+        y = torch.cat([y[k:], yp[idx].detach()])
+    return t, q, y
+
+
 def train_pinn(
     params: ExecParams,
     cfg: PINNConfig | None = None,
@@ -245,6 +280,8 @@ def train_pinn(
     with Timer() as tm:
         for it in range(cfg.n_iter):
             t, q, y = sample_collocation(net, cfg, cfg.batch, generator)
+            if cfg.rar_frac > 0:
+                t, q, y = _rar(net, cfg, t, q, y, generator)
             loss = hjb_residual(net, t, q, y, cfg.normalise).pow(2).mean()
             opt.zero_grad(set_to_none=True)
             loss.backward()

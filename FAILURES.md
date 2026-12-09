@@ -219,3 +219,21 @@ Chiffres officiels (`make_all t4`, table `t4_pinn_constraint` ; 10 graines, une 
 - l'ablation « départ −Aq² » passe de 0.41 à 0.14 et reste un échec.
 
 Passer à 4·10⁴ divise encore l'erreur par 10 : le PINN n'a toujours pas convergé, ce que le rapport dit.
+
+## 2026-12-09 : boucle du PINN de T4, diagnostic (`diagnostics/t4_corner.py`, 5 graines × 2 initialisations)
+
+- **La boucle optimale :** 44 % du temps à l'intérieur, 28 % à moins de 0.1 d'une face, 27 % sur une face (18 % sur q₁ = −1, 4 % sur chacune des faces q₂ = ±1). Elle ne passe par aucun coin de la boîte.
+- **Où se trouve l'erreur :** aux états de cette boucle, l'erreur de vitesse du PINN vaut 0.054 ± 0.003 du pic à l'intérieur, 0.055 ± 0.008 près des faces et 0.167 ± 0.016 sur les faces. Le résidu normalisé, lui, est uniforme (0.018 / 0.012 / 0.014).
+- **Variantes :**
+  - « 30 % des points à moins de 0.15 d'une face » : J/J* = 0.945 ± 0.022 ;
+  - « RAR » (la moitié du lot tirée ∝ |résidu|) : 0.961 ± 0.006, pour un temps doublé ;
+  - « sans normalisation » : 0.08 ± 0.18 (échec).
+
+  Le réglage principal reproduit le pipeline : 0.970 ± 0.005.
+- **Conclusion :** ce n'est ni l'échantillonnage ni le poids du bord dans la perte. Sur la face, le hamiltonien contraint (sup sur les vitesses rentrantes) change de régime, et un petit résidu n'y garantit pas un gradient juste. Non résolu.
+
+**T1, 8·10⁴ itérations (5 graines, 491 s par graine) :**
+- erreur sur J : 6·10⁻⁸ ± 3·10⁻⁸, contre 1.7·10⁻⁷ à 4·10⁴ et 2.4·10⁻⁶ à 2·10⁴ ;
+- ε_q : 8·10⁻⁵.
+
+La convergence ralentit (÷10, puis ÷3).

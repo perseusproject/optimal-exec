@@ -23,9 +23,20 @@ figures and tables. Use `--fresh` after changing the code of an experiment.
 Figures (`results/figures/*.pdf`) are drawn at their printed size; LaTeX table
 bodies (`results/tables/*.tex`) are `\input` by the report (`rapport/main.tex`).
 
-Order of magnitude on 13 cores + Apple GPU: T1 ≈ 40 min, T2 ≈ 35 min,
-T3 ≈ 1 h 30 (policy networks on the GPU), T4 ≈ 1 h 15. Killing `make_all` does
+Order of magnitude on 13 cores + Apple GPU, before the last budget changes:
+T1 ≈ 40 min, T2 ≈ 35 min, T3 ≈ 1 h 30 (policy networks on the GPU),
+T4 ≈ 1 h 15. Since then, the T1 PINN runs 2·10⁴ iterations (≈ 18 min for its
+115 trainings) and the T2 PINN restarts bad seeds (≈ 7 min); the full timing is
+to be measured by the final `make_all` run without cache. Killing `make_all` does
 not kill its worker processes: check for orphans (`pgrep -f spawn_main`).
+
+**Hardware.** The report's numbers were produced on an Apple M4 Pro. The T3
+policy networks train on the Apple GPU (`mps`) in float32 when it is available,
+and otherwise on the CPU in float64; every evaluation runs on the CPU in float64.
+On a machine without an Apple GPU the pipeline runs unchanged, but T3 is slower
+and its policy numbers can differ slightly from the report's (expected within
+the Monte-Carlo CI: the float64 PINN already agrees with the float32 policy,
+table 6 of the report). Every other experiment runs on the CPU in float64.
 
 `diagnostics/` holds the one-off investigations behind [FAILURES.md](FAILURES.md)
 (root causes of each failure, T4 boundary condition); their outputs go to

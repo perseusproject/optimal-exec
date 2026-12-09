@@ -445,8 +445,7 @@ def _constraint_table(res: list[dict], refs: list[dict]) -> None:
                      "sym: J": pm(sym, "J") if sym else "-"})
         tex.append([label, f"{len(rs) - len(ok)}/{len(rs)}", tex_unc(*mean_std(ok, "ratio")),
                     tex_unc(*mean_std(ok, "rel_V00")), tex_unc(*mean_std(ok, "ring_J")),
-                    tex_unc(*mean_std(rs, "res_faces")),
-                    tex_unc(*mean_std(sym, "V00")) if sym else "--"])
+                    tex_unc(*mean_std(rs, "res_faces"))])  # symmetric Γ: csv only
     save_table(rows, "t4_pinn_constraint")
     save_tex_rows(tex, "t4_pinn_constraint")
 
