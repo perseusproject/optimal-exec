@@ -51,6 +51,10 @@ N_GRID = (25, 50, 100, 200, 400)
 GAMMA_STUDY = 0.8  # kT = 2
 T_PLOT = np.linspace(0.0, 1.0, 201)
 T_END = 0.9  # "near maturity": t ≥ T_END
+# PINN iterations, as in T2–T4 (10⁴ until 2026-12-09: the J error was still
+# divided by 10 when doubling them). In the job, so that the cache tells them apart.
+PINN_ITERS_T1 = 20_000
+
 HYPER = {  # one change at a time from the main settings; n_iter in units of the default
     "width=32": dict(width=32), "width=128": dict(width=128),
     "depth=2": dict(depth=2), "depth=4": dict(depth=4),
@@ -90,7 +94,9 @@ def _speed_errors(t: np.ndarray, v: np.ndarray, v_ref: np.ndarray) -> dict:
 def _run_pinn(job: dict) -> dict:
     p = t1_params(job["gamma"], job["A"])
     g = seed_everything(job["seed"])
-    r = train_pinn(p, pinn_cfg(ansatz=job.get("ansatz", "pilot"), **_hp(job, PINN_ITERS)), g)
+    it = job.get("iters", PINN_ITERS)
+    r = train_pinn(p, pinn_cfg(**{"ansatz": job.get("ansatz", "pilot"), "n_iter": budget(it),
+                                  **_hp(job, it)}), g)
     tr = integrate_deterministic(r.policy(), ExecModel(p), N_EVAL)
     t = tr.t.numpy()
     q = tr.q[:, 0, 0].numpy()
@@ -184,11 +190,14 @@ def _jobs() -> list[dict]:
             if not hp.startswith("batch"):
                 jobs.append({"study": "hyper", "solver": "policy", "gamma": GAMMA_STUDY,
                              "A": A_POLICY, "n_steps": N_MAIN, "hp": hp, "seed": s})
+    for j in jobs:
+        if j["solver"] == "PINN":
+            j["iters"] = PINN_ITERS_T1
     return jobs
 
 
 def _cost(job: dict) -> float:
-    c = job["n_steps"] if job["solver"] == "policy" else 100
+    c = job["n_steps"] if job["solver"] == "policy" else 200
     hp = job.get("hp", "")
     return c * (2 if hp == "iters*2" else 3 if hp == "batch=4096" else 1)
 

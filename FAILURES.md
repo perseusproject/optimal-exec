@@ -205,3 +205,17 @@ Chiffres officiels (`make_all t4`, table `t4_pinn_constraint` ; 10 graines, une 
   - unités fixes par colonne ;
   - Monte-Carlo de T3 : 3 chiffres significatifs au plus ;
   - valeurs exactes nulles affichées 0 (`−6.91·10⁻¹⁴` → 0 pour Γ symétrique).
+
+**E12 résolu (2026-12-09) : relances sans référence pour le PINN de T2.**
+- Deux initialisations par graine (comme en T4) ne suffisaient pas : à η₂ ≤ 3·10⁻³, 6 à 8 entraînements sur 10 sont faux. Après sélection, il restait 1/5 graine fausse à η₂ = 10⁻³, 3/5 à 3·10⁻³, 3/5 sur le domaine élargi et 1/5 au point (0.7, 3·10⁻³, 2).
+- Règle retenue (`t2.run`) : deux initialisations par graine pour tous les PINN de T2, puis des relances tant que la meilleure perte finale dépasse 10⁻⁴, jusqu'à 8 initialisations. Le seuil n'utilise pas la formule fermée.
+- Bilan sur 248 entraînements : 46 faux, tous à η₂ ≤ 3·10⁻³ (46 sur 68 à ces η₂), avec J/J* de 25 à 350 et une perte ≥ 1.7·10⁻⁴. Tous les autres ont une perte ≤ 4.8·10⁻⁵. 18 graines ont eu besoin de plus de 2 initialisations, une seule de 8. Aucune graine fausse ne reste et la sélection n'a jamais retenu une solution fausse.
+- À η₂ = 10⁻³, après sélection : couverture à 2.7 ± 0.3 % près, gain à 0.07 ± 0.04 % près.
+
+**Revue d'un correcteur (09/12) : T1 passé à 2·10⁴ itérations.** À 10⁴ itérations, doubler le budget divisait encore l'erreur du PINN sur J par 10. Avec 2·10⁴ (même budget que T2–T4), 115 entraînements en 1055 s :
+- ε_q ≤ 1.7·10⁻³ ;
+- ε_J de 2·10⁻⁷ à 1.1·10⁻⁵ ;
+- sur le problème discret commun, 1.2·10⁻⁵ contre 3.4·10⁻⁵ avant, soit le niveau de la politique (1.1·10⁻⁵), pour un temps de 95 s contre 150 s ;
+- l'ablation « départ −Aq² » passe de 0.41 à 0.14 et reste un échec.
+
+Passer à 4·10⁴ divise encore l'erreur par 10 : le PINN n'a toujours pas convergé, ce que le rapport dit.

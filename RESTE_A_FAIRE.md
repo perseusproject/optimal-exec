@@ -1,4 +1,4 @@
-# Reste à faire (état au 2026-12-08, fin d'après-midi)
+# Reste à faire (état au 2026-12-09)
 
 ## 1. État
 
@@ -15,10 +15,7 @@
    - Durée : plusieurs heures, avec 13 processus et le GPU.
    - Procédure : déplacer `results/raw/full` (sans l'effacer), lancer `make_all`, puis comparer les tableaux.
    - Tuer le parent ne tue pas les enfants : en cas d'arrêt, lancer `pgrep -fl "optimal_exec|multiprocessing"` et tuer ce qui reste.
-2. **Optionnel : remède aux solutions fausses du PINN de T2** (E12 : η₂ ≤ 3·10⁻³).
-   - Principe : garder la meilleure de deux initialisations selon le résidu final, comme en T4. Le résidu sépare parfaitement les deux groupes : ≥ 1.8·10⁻⁴ pour les solutions fausses, ≤ 4.6·10⁻⁵ pour les autres.
-   - Coût : environ 30 PINN de 90 s chacun, soit 5 à 10 min sur 13 processus.
-   - Ce remède change les résultats de T2 : il faudrait ensuite mettre à jour la table `t2_sens`, le texte de T2, la ligne « couverture bon marché » des échecs et E12.
+2. ~~Remède aux solutions fausses du PINN de T2~~ : fait le 09/12. Chaque graine a deux initialisations, puis des relances tant que la perte finale dépasse 10⁻⁴ (8 au plus). Plus aucune graine n'est fausse ; détails en E12 de `FAILURES.md`.
 
 ## 3. Revue de mise en forme et de précision (08/12 au soir), faite
 
@@ -51,3 +48,14 @@
   - IC à 95 % pour chaque estimation Monte-Carlo ;
   - ν, ν_T et w du PINN indiqués ;
   - chaque affirmation renvoie à une table ou une figure.
+
+## 4. Réponse à la revue (09/12), faite
+
+- T1 relancé à 2·10⁴ itérations, et le texte mis à jour.
+- Ajouts au texte :
+  - la Riccati en d = 1 ;
+  - la frontière de D2 ;
+  - la sélection des initialisations (« winner's curse ») ;
+  - le float32 en T3 ;
+  - la résilience exponentielle en T4.
+- Le rapport fait 8 pages, sans boîte trop pleine ; 77 tests passent.

@@ -62,6 +62,17 @@ DOMAINS = {"T1": dict(q_range=(-0.25, 1.25), pilot_noise=0.1),
 DOMAIN_LABELS = {"T1": r"$[-0.25,1.25]^2$, pilote $0.1$", "wide": r"$[-0.75,1.25]^2$, pilote $0.3$",
                  "wider": r"$[-1.25,1.25]^2$, pilote $0.3$"}
 PINN_ITERS_T2 = 20_000
+# each PINN seed trains PINN_STARTS initialisations and keeps the lowest final
+# residual (no reference used, as in T4): at cheap hedges, some initialisations
+# converge to another solution of the HJB, with a residual ≥ 4 times larger.
+# Start 0 has no "start" key (the runs made before the selection stay cached).
+# At η₂ ≤ 3·10⁻³, 6 to 8 trainings in 10 are spurious: two starts are not enough.
+# A seed whose best residual stays above LOSS_MAX gets further starts, up to
+# MAX_STARTS. The threshold uses no reference either: over all T2 trainings, the
+# spurious ones end at ≥ 1.8·10⁻⁴, the others at ≤ 4.8·10⁻⁵.
+PINN_STARTS = 2
+MAX_STARTS = 8
+LOSS_MAX = 1e-4
 DOMAIN_STUDY = (("T1", 10_000), ("T1", 20_000), ("wide", 10_000), ("wide", 20_000),
                 ("wide", 40_000), ("wider", 20_000))
 ETA2_GRID = (0.001, 0.003, 0.01, 0.03, 0.1, 1.0)
@@ -117,7 +128,7 @@ def _run(job: dict) -> dict:
         r = best_floored_schedule(_params(job, A_POLICY), N_MAIN)
         return {**job, "J": r["J"], "success": r["success"],
                 "gain": r["J"] - _base(job["gamma"], True)}
-    g = seed_everything(job["seed"])
+    g = seed_everything(job["seed"] + 1000 * job.get("start", 0))
     if job["solver"] == "PINN":
         p = _params(job, math.inf)
         cfg = pinn_cfg(n_iter=budget(job["iters"]), **DOMAINS[job["dom"]])
@@ -189,6 +200,8 @@ def _jobs() -> list[dict]:
         for c in SHORT_C_REF:
             jobs.append({"solver": "ref", "seed": 0, "rho": rho, "eta2": 0.01, "gamma": 0.8,
                          "sigma2": 1.0, "c": float(c)})
+    jobs += [{**j, "start": k} for j in jobs if j["solver"] == "PINN"
+             for k in range(1, PINN_STARTS)]
     unique = {repr(sorted(j.items())): j for j in jobs}
     return list(unique.values())
 
@@ -199,18 +212,40 @@ def run() -> None:
               - j.get("iters", 0) / 1e5)
     torch.set_num_threads(1)
     results = parallel_map(_run, jobs, cache="t2")
+    base = [j for j in jobs if j["solver"] == "PINN" and "start" not in j]
+    for k in range(PINN_STARTS, MAX_STARTS):  # restart the seeds still above LOSS_MAX
+        extra = []
+        for j in base:
+            ts = [r for r in results if all(r.get(a) == v for a, v in j.items())]
+            if len(ts) == k and min(r["final_loss"] for r in ts) > LOSS_MAX:
+                extra.append({**j, "start": k})
+        if not extra:
+            break
+        print(f"[t2] start {k}: {len(extra)} seeds above the residual threshold", flush=True)
+        results += parallel_map(_run, extra, cache="t2")
     _main_outputs(results)
     _sensitivity_outputs(results)
     _d2_outputs(results)
     _training_curves(results)
 
 
-def runs(results: list[dict], solver: str, seeds=SEEDS, **kw) -> list[dict]:
-    """Runs of `solver` with the canonical parameters `kw` (defaults filled in)."""
+def trainings(results: list[dict], solver: str, seeds=SEEDS, **kw) -> list[dict]:
+    """Every training of `solver` with the canonical parameters `kw` (all starts)."""
     want = _job(solver, 0, **kw)
     want.pop("seed")
     return [r for r in results if r["seed"] in seeds
             and all(r.get(k) == v for k, v in want.items())]
+
+
+def runs(results: list[dict], solver: str, seeds=SEEDS, **kw) -> list[dict]:
+    """One run per seed; for the PINN, the initialisation with the lowest final
+    residual (selection without reference)."""
+    best: dict[int, dict] = {}
+    for r in trainings(results, solver, seeds, **kw):
+        if r["seed"] not in best or ("final_loss" in r
+                                     and r["final_loss"] < best[r["seed"]]["final_loss"]):
+            best[r["seed"]] = r
+    return [best[s] for s in sorted(best)]
 
 
 def _exact_cell(x: float) -> str:
@@ -295,6 +330,11 @@ def _gain_err(rs: list[dict]) -> list[dict]:
     return [{"e": 100 * (r["gain"] / r["gain_exact"] - 1)} for r in rs]
 
 
+def _init_row(ts: list[dict]) -> dict:
+    """Spurious trainings among all the initialisations, before the selection."""
+    return {"spurious trainings (all starts)": f"{sum(map(_spurious, ts))}/{len(ts)}"}
+
+
 def _sens_row(rs: list[dict]) -> dict:
     ok, bad = _ok(rs), [r for r in rs if _spurious(r)]
     row = {"spurious (J/J* > 2)": f"{len(bad)}/{len(rs)}",
@@ -336,7 +376,8 @@ def _sensitivity_outputs(results: list[dict]) -> None:
     dom_rows, dom_tex = [], []
     for dom, it in DOMAIN_STUDY:
         rs = runs(results, "PINN", rho=0.9, dom=dom, iters=it)
-        dom_rows.append({"study": "domain", "domain": dom, "iterations": it, **_sens_row(rs)})
+        dom_rows.append({"study": "domain", "domain": dom, "iterations": it, **_sens_row(rs),
+                         **_init_row(trainings(results, "PINN", rho=0.9, dom=dom, iters=it))})
         if (dom, it) == ("T1", 10_000):  # same failure as T1 at 20k iterations: csv only
             continue
         lo = DOMAINS[dom]["q_range"][0]
@@ -351,12 +392,15 @@ def _sensitivity_outputs(results: list[dict]) -> None:
                  _exact_cell(runs(results, 'PINN', rho=0.9, eta2=e)[0]['gain_exact_pct'])]
         for solver in ("PINN", "policy"):
             rs = runs(results, solver, rho=0.9, eta2=e)
-            rows.append({"eta2": e, "solver": solver, **_sens_row(rs)})
+            rows.append({"eta2": e, "solver": solver, **_sens_row(rs),
+                         **_init_row(trainings(results, solver, rho=0.9, eta2=e))})
             cells += _sens_tex(rs)
         if in_report:
             tex.append(cells)
     rs = runs(results, "PINN", rho=0.9, eta2=ETA2_GRID[0], dom="wider")
-    rows.append({"eta2": ETA2_GRID[0], "solver": "PINN, wider domain", **_sens_row(rs)})
+    rows.append({"eta2": ETA2_GRID[0], "solver": "PINN, wider domain", **_sens_row(rs),
+                 **_init_row(trainings(results, "PINN", rho=0.9, eta2=ETA2_GRID[0],
+                                       dom="wider"))})
     lo = DOMAINS["wider"]["q_range"][0]
     tex.insert(1, [f"$\\eta_2={ETA2_GRID[0]:g}$, $[{lo:g},1.25]^2$", "", *_sens_tex(rs),
                    "", ""])  # right under the same η₂ on the main domain

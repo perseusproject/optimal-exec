@@ -1,0 +1,25 @@
+python 3.13.5 | torch 2.15.0 | arm64 | threads 10
+[t2] ...
+[t2] start 2: 8 seeds above the residual threshold
+[t2] start 3: 6 seeds above the residual threshold
+[t2] start 4: 5 seeds above the residual threshold
+[t2] start 5: 4 seeds above the residual threshold
+[t2] start 6: 3 seeds above the residual threshold
+[t2] start 7: 2 seeds above the residual threshold
+'created' timestamp seems very low; regarding as unix timestamp
+'modified' timestamp seems very low; regarding as unix timestamp
+'created' timestamp seems very low; regarding as unix timestamp
+'modified' timestamp seems very low; regarding as unix timestamp
+'created' timestamp seems very low; regarding as unix timestamp
+'modified' timestamp seems very low; regarding as unix timestamp
+'created' timestamp seems very low; regarding as unix timestamp
+'modified' timestamp seems very low; regarding as unix timestamp
+'created' timestamp seems very low; regarding as unix timestamp
+'modified' timestamp seems very low; regarding as unix timestamp
+'created' timestamp seems very low; regarding as unix timestamp
+'modified' timestamp seems very low; regarding as unix timestamp
+'created' timestamp seems very low; regarding as unix timestamp
+'modified' timestamp seems very low; regarding as unix timestamp
+'created' timestamp seems very low; regarding as unix timestamp
+'modified' timestamp seems very low; regarding as unix timestamp
+[t2] done in 408.4 s
